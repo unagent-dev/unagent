@@ -28,14 +28,18 @@ Adopt three explicit semantics and implement the boundary steer in P1:
 
 - **queue** — existing `turn.submit` / `Session.inbox` behavior; claimed at turn
   start and bound by `turn/started`.
-- **steer** — new `turn.steer` RPC advertised by the `session.steer` capability
-  (wire `PROTOCOL_VERSION` stays 1). It records `input/accepted { intent:
-  'steer' }` and, while a turn is active and not aborting, parks the id in a
-  per-turn `SteerQueue` (`packages/kernel/src/session/steer-inbox.ts`). The
-  bundled `loop-default` calls the optional `TurnHandle.drainSteers()` at the
-  top of each step and before returning a no-tool-call answer; the kernel appends
-  durable `turn/steered { turnId, inputIds }`, which `deriveMessages` projects at
-  that log position inside the same turn.
+- **steer** — canonical wire form is `turn.submit` with
+  `delivery: 'steer'` (default `delivery: 'followUp'`), advertised by the
+  `turn.steer` capability (issue #4; wire `PROTOCOL_VERSION` stays 1). The
+  standalone `turn.steer` method and `session.steer` capability remain as aliases.
+  The kernel records `input/accepted { intent: 'steer' }` and, while a turn is
+  active and not aborting, parks the id in a per-turn `SteerQueue`
+  (`packages/kernel/src/session/steer-inbox.ts`). The bundled `loop-default`
+  calls the optional `TurnHandle.drainSteers()` at the top of each step and
+  before returning a no-tool-call answer; the kernel appends durable
+  `turn/steered { turnId, inputIds }`, which `deriveMessages` projects at that
+  log position inside the same turn. Headless clients fold `turn/steered` ids
+  into the active turn so the submission settles on the shared completion.
 - **interrupt** — unchanged cooperative per-turn `AbortController`. Steers left
   unclaimed when the turn ends are flushed into the next-turn inbox, so Esc /
   interrupt never drops them (the DSH "parked but silent" failure mode).

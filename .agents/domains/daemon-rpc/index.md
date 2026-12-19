@@ -45,7 +45,22 @@ The protocol changes are additive and do not bump `PROTOCOL_VERSION`: `setup.sta
 
 Embedding hosts may also pass optional ephemeral `systemPrompt` (`{ replace?, append? }`), `mcpServers` (`{ name, config }[]`), and `skillDirs` (`string[]` of absolute skill root paths) parameters to `session.create` and `session.resume` (advertised by capability `session.options`, without bumping `PROTOCOL_VERSION`). These options are validated by `readSessionHostOptions` in `packages/protocol/src/params.ts`, applied per session without mutating `settings.toml` or persisting into `session/created`; per-session MCP servers run in a session-scoped `McpHub` (`attachSessionMcpServers` in `apps/daemon/src/session-mcp.ts`) that closes when the session scope disposes, and `skillDirs` are exposed to that session's `# Skills` prompt section, commands, and `skill` tool via `packages-local`.
 
-**Mid-turn steer.** `turn.steer` (`{ sessionId, text, clientMessageId? }`) is advertised by capability `session.steer`; the wire `PROTOCOL_VERSION` stays 1. It returns `{ inputId, disposition: 'pending' | 'queued' | 'injected' }`: `pending` means the input is in the active turn's next-step queue, `queued` means it degraded to the next-turn inbox (idle or aborting turn), and `injected` is an idempotent replay already consumed by `turn/steered`. `clientMessageId` is durable: the daemon dedupes from the session log's `input/accepted.clientMessageId`, so retries across restart return the same `inputId`. `turn.submit` remains the explicit next-turn queue. The TUI sends `turn.steer` on Enter while running when the capability is present and `turn.submit` on Tab / older daemons.
+**Mid-turn steer (issue #4).** The canonical contract is an optional
+`delivery: 'steer' | 'followUp'` on `turn.submit` (default `followUp`, which
+keeps the historical queue-batching behavior). `delivery: 'steer'` is
+advertised by capability `turn.steer`; the wire `PROTOCOL_VERSION` stays 1.
+While a turn is active the input is parked in the per-turn `SteerQueue` and
+injected at the next safe loop boundary via the durable `turn/steered` event;
+it settles with the same single `turn/completed`. When idle (or the turn is
+aborting) it degrades to the normal next-turn queue. The `turn.submit` result
+additively echoes `delivery` and, for steer, `disposition: 'pending' |
+'queued' | 'injected'`. `clientMessageId` is durable idempotency derived from
+the log, so retries across restart return the same `inputId`. The standalone
+`turn.steer` method and the `session.steer` capability are retained as aliases
+for the earlier working shape; new clients should use `turn.submit` with
+`delivery`. Headless clients must handle `turn/steered` by folding its
+`inputIds` into the active turn so the submission settles on the shared
+`turn/completed` (see the Dreamux integration notes).
 
 ## RPC method vertical slice
 

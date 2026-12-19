@@ -14,6 +14,7 @@ import {
   readSessionId,
   readSteerParams,
   readString,
+  readTurnSubmitParams,
   readUserInputDecision,
   type AttachResult,
   type Capability,
@@ -22,7 +23,7 @@ import {
 } from '@unagent/protocol';
 import type { SetupController } from './setup.ts';
 
-export const SERVER_CAPABILITIES: Capability[] = ['session.resume', 'session.resync', 'session.options', 'session.steer', 'approval.multi-client', 'user-input', 'daemon.control', 'commands', 'agent.send'];
+export const SERVER_CAPABILITIES: Capability[] = ['session.resume', 'session.resync', 'session.options', 'turn.steer', 'session.steer', 'approval.multi-client', 'user-input', 'daemon.control', 'commands', 'agent.send'];
 
 /** What the process that owns the server lets clients see and do. */
 export interface DaemonControl {
@@ -173,7 +174,20 @@ export class ClientConnection {
       const cwd = typeof params.cwd === 'string' && params.cwd !== '' ? params.cwd : undefined;
       return { sessions: cwd === undefined ? sessions : sessions.filter((summary) => summary.cwd === cwd) };
     },
-    'turn.submit': async (params) => ({ inputId: await this.kernel.bus.submit(this.principal, readSessionId(params), readString(params, 'text')) }),
+    'turn.submit': async (params) => {
+      const { sessionId, text, delivery, clientMessageId } = readTurnSubmitParams(params);
+      if (delivery === 'steer') {
+        const result = await this.kernel.bus.steer(
+          this.principal,
+          sessionId,
+          text,
+          clientMessageId === undefined ? {} : { clientMessageId },
+        );
+        return { inputId: result.inputId, delivery: 'steer' as const, disposition: result.disposition };
+      }
+      const inputId = await this.kernel.bus.submit(this.principal, sessionId, text);
+      return { inputId, delivery: 'followUp' as const };
+    },
     'turn.steer': async (params) => {
       const { sessionId, text, clientMessageId } = readSteerParams(params);
       return this.kernel.bus.steer(this.principal, sessionId, text, clientMessageId === undefined ? {} : { clientMessageId });

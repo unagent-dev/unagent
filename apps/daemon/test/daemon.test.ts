@@ -43,7 +43,7 @@ describe('daemon protocol', () => {
     const bad = await raw.client.call('initialize', { protocolVersion: 99, client: { name: 't' }, capabilities: [] }).catch((cause: unknown) => cause);
     expect((bad as RemoteError).data?.kind).toBe('version_unsupported');
     const ok = await raw.peer.request('initialize', { protocolVersion: 1, client: { name: 't', future: true }, capabilities: ['x'], extra: 1 });
-    expect(ok).toMatchObject({ protocolVersion: 1, capabilities: ['session.resume', 'session.resync', 'session.options', 'session.steer', 'approval.multi-client', 'user-input', 'daemon.control', 'commands', 'agent.send'] });
+    expect(ok).toMatchObject({ protocolVersion: 1, capabilities: ['session.resume', 'session.resync', 'session.options', 'turn.steer', 'session.steer', 'approval.multi-client', 'user-input', 'daemon.control', 'commands', 'agent.send'] });
     const created = await raw.peer.request('session.create', { cwd: testCwd, someNewOption: 'ignored' });
     expect(created).toMatchObject({ state: 'idle', lastSeq: 1 });
   });
@@ -101,6 +101,7 @@ describe('daemon protocol', () => {
     daemon = await startTestDaemon({ model });
     const raw = await daemon.connect();
     const init = (await raw.initialize()) as { capabilities?: string[] };
+    expect(init.capabilities).toContain('turn.steer');
     expect(init.capabilities).toContain('session.steer');
     const { sessionId } = await raw.client.call('session.create', { cwd: testCwd });
 
@@ -113,6 +114,40 @@ describe('daemon protocol', () => {
     const replay = await raw.client.call('turn.steer', { sessionId, text: 'hello steer', clientMessageId: 'rpc-1' });
     expect(replay.inputId).toBe(result.inputId);
     await raw.waitFor('turn/completed');
+  });
+
+  it('accepts delivery on turn.submit (steer/followUp) and validates the enum', async () => {
+    const model = new FakeModel([say('done')]);
+    daemon = await startTestDaemon({ model });
+    const raw = await daemon.connect();
+    await raw.initialize();
+    const { sessionId } = await raw.client.call('session.create', { cwd: testCwd });
+
+    // Default delivery is followUp and the result echoes it.
+    const followUp = await raw.client.call('turn.submit', { sessionId, text: 'ordinary' });
+    expect(followUp).toMatchObject({ delivery: 'followUp' });
+    await raw.waitFor('turn/completed');
+
+    // Idle steer degrades to a normal turn but reports the steer delivery.
+    const steer = await raw.client.call('turn.submit', {
+      sessionId,
+      text: 'redirect',
+      delivery: 'steer',
+      clientMessageId: 'delivery-1',
+    });
+    expect(steer).toMatchObject({ delivery: 'steer', disposition: 'queued' });
+    const replay = await raw.client.call('turn.submit', {
+      sessionId,
+      text: 'redirect',
+      delivery: 'steer',
+      clientMessageId: 'delivery-1',
+    });
+    expect(replay.inputId).toBe(steer.inputId);
+    await raw.waitFor('turn/completed');
+
+    await expect(
+      raw.client.call('turn.submit', { sessionId, text: 'bad', delivery: 'immediate' as 'steer' }),
+    ).rejects.toBeInstanceOf(RemoteError);
   });
 
   it('keeps the turn running when the client disconnects and replays missed events on reattach', async () => {

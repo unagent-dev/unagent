@@ -2185,9 +2185,9 @@ impl App {
         // or a bare capabilities array.
         let capabilities = init.get("capabilities").unwrap_or(init);
         if let Some(items) = capabilities.as_array() {
-            self.steer_capable = items
-                .iter()
-                .any(|item| item.as_str() == Some("session.steer"));
+            self.steer_capable = items.iter().any(|item| {
+                item.as_str() == Some("turn.steer") || item.as_str() == Some("session.steer")
+            });
         }
     }
 
@@ -3769,6 +3769,14 @@ mod steer_tests {
         app.input = "go".to_string();
         app.submit_input();
         assert_eq!(read_frame(&mut reader)["method"], "turn.submit");
+    }
+
+    #[test]
+    fn recognizes_canonical_turn_steer_capability() {
+        let (writer, _reader) = crate::transport::test_pair().expect("socket pair");
+        let mut app = App::new("/tmp".to_string(), writer, json!({}));
+        app.set_server_capabilities(&json!({ "capabilities": ["turn.steer"] }));
+        assert!(app.steer_capable);
     }
 
     #[test]
