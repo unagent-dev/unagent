@@ -296,10 +296,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             eprintln!("unagent: could not restart daemon: {message}");
         }
         (reader, writer) = rpc::connect(&socket_path)?;
-        let restarted_init = rpc::initialize(&mut reader, &mut writer)?;
+        init = rpc::initialize(&mut reader, &mut writer)?;
         if daemon::needs_upgrade_restart(
             daemon::CLIENT_VERSION,
-            daemon::server_version(&restarted_init).as_deref(),
+            daemon::server_version(&init).as_deref(),
         ) {
             eprintln!(
                 "unagent: daemon version did not update; continuing with the running daemon."
@@ -333,6 +333,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     )?;
 
     let mut app = App::new(cwd, writer, attach);
+    app.set_server_capabilities(&init);
     app.avatar = avatar::load_installed();
     if kitty_img::supported() {
         app.avatar_kitty = avatar::load_kitty();
@@ -1091,6 +1092,9 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         }
         KeyCode::Enter if is_exit_alias(&app.input) => app.should_exit = true,
         KeyCode::Enter => app.submit_input(),
+        // Tab explicitly queues for the next turn (Codex convention); the
+        // guarded slash-completion arm above wins while the slash palette is open.
+        KeyCode::Tab => app.submit_queued(),
         KeyCode::Esc if app.agent_history.is_some() && app.input.is_empty() => {
             app.close_agent_view()
         }

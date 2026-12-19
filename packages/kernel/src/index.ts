@@ -11,7 +11,9 @@ export { createModelDirectory, latestModel, mergeModelEntries, type ModelEntrySp
 export { prepareCatalog, PreparedCatalog } from './session/catalog.ts';
 export type { Composition } from './session/catalog.ts';
 export { findOpenCalls, type OpenCall } from './session/open-calls.ts';
-export { DEFAULT_SESSION_CONFIG, Session, type SessionConfig, type SessionState, type SessionUpdate } from './session/session.ts';
+export { DEFAULT_SESSION_CONFIG, Session, type SessionConfig } from './session/session.ts';
+export type { SessionState, SessionUpdate } from './session/session-update.ts';
+export type { SteerResult, SteerDisposition } from './session/steer-inbox.ts';
 export { ToolPipeline, type PipelineOptions } from './tools/pipeline.ts';
 export { createToolRegistry } from './tools/registry.ts';
 export { ALL_GRANTS, CommandBus, localPrincipal, type Grant, type Principal } from './bus/command-bus.ts';

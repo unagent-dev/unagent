@@ -22,6 +22,11 @@ export interface SessionConfig {
    */
   maxSteps?: number | null;
   /**
+   * Wrap mid-turn `turn/steered` messages with the anchoring envelope prefix
+   * (D2). Defaults to true; false renders steer text verbatim.
+   */
+  steerEnvelope?: boolean;
+  /**
    * Full approval baseline (mode and tool lists) resolved from fresh operator
    * settings for a new session. Null when the profile supplies no session
    * default; the process-level approver then applies. A logged user policy

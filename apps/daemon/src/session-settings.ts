@@ -23,6 +23,7 @@ export const sessionConfigFromSettings = (settings: Settings): Partial<SessionCo
     denyTools: [...settings.approval.denyTools],
   },
   ...(settings.selectedEffort === undefined ? {} : { initialEffort: settings.selectedEffort }),
+  ...(settings.steer?.envelope === undefined ? {} : { steerEnvelope: settings.steer.envelope }),
   // Session-scoped slice consumed by the memory-local prompt section and the
   // per-session tool hook. The store and scheduler stay process-level.
   pluginSettings: {

@@ -4,7 +4,10 @@ export const PROTOCOL_VERSION = 1;
 export const SUPPORTED_VERSIONS: readonly number[] = [1];
 
 /** Capabilities a server may announce; clients ignore ones they do not know. */
-export type Capability = 'session.resume' | 'session.resync' | 'session.options' | 'approval.multi-client' | 'user-input' | 'daemon.control' | 'commands' | 'agent.send' | 'setup';
+export type Capability = 'session.resume' | 'session.resync' | 'session.options' | 'session.steer' | 'approval.multi-client' | 'user-input' | 'daemon.control' | 'commands' | 'agent.send' | 'setup';
+
+/** Delivery state of a steer request at acceptance time (or on idempotent replay). */
+export type SteerDisposition = 'pending' | 'queued' | 'injected';
 
 /** What a daemon reports about itself; fields after `name` are optional so older daemons still parse. */
 export interface ServerInfo {
@@ -119,6 +122,17 @@ export interface Methods {
   /** Historical sessions for `unagent resume` without an id; cwd optionally filters the list. */
   'session.list': { params: { cwd?: string }; result: { sessions: SessionSummary[] } };
   'turn.submit': { params: { sessionId: SessionId; text: string }; result: { inputId: InputId } };
+  /**
+   * Submits a mid-turn correction. When a turn is active the input is queued
+   * for the next safe step boundary and injected into the same turn
+   * (`pending`); otherwise (or when the turn cannot take a steer) it degrades
+   * to a normal next-turn queue (`queued`). `clientMessageId` is durable
+   * idempotency: retries with the same id return the original input.
+   */
+  'turn.steer': {
+    params: { sessionId: SessionId; text: string; clientMessageId?: string };
+    result: { inputId: InputId; disposition: SteerDisposition; turnId?: TurnId };
+  };
   'turn.interrupt': { params: { sessionId: SessionId }; result: { interrupted: boolean } };
   /** Slash commands the session's plugins provide. */
   'command.list': { params: { sessionId: SessionId }; result: { commands: CommandInfo[] } };

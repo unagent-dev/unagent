@@ -6,8 +6,19 @@ export interface Migration {
   migrate(log: LoadedLog): LoadedLog;
 }
 
-/** Ordered by `from`. Empty while only v1 exists. */
-const MIGRATIONS: readonly Migration[] = [];
+/** Ordered by `from`. */
+const MIGRATIONS: readonly Migration[] = [
+  {
+    // v2 adds the additive `turn/steered` event and optional `intent` /
+    // `clientMessageId` fields on `input/accepted`. Existing events stay valid
+    // as-is, so the migration only advances the header; projection learns the
+    // new event type.
+    from: 1,
+    migrate(log) {
+      return { ...log, header: { ...log.header, formatVersion: 2 } };
+    },
+  },
+];
 
 export const upgradeLog = (log: LoadedLog, migrations: readonly Migration[] = MIGRATIONS): LoadedLog => {
   let current = log;

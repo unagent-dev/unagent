@@ -34,6 +34,24 @@ the diff is rendered, then the cursor is placed at the composer cell.
 4. Input keys mutate `App` and send RPC commands; replies/events flow back
 through the reader. The daemon domain owns the server side.
 
+While a turn is running and the daemon advertises `session.steer`, **Enter**
+sends `turn.steer` (next-step injection into the same turn) and **Tab** sends
+`turn.submit` (explicit next-turn queue); without the capability Enter keeps
+the historical `turn.submit` behavior. Pending inputs live in `App.pending_inputs`
+(`PendingInput { kind: Steer|Queue, turn_id, text }`) and are rendered by
+`draw_pending_dock` in the auxiliary slot directly above the composer: it is
+backgroundless (pending text stays in the transcript layer until delivered),
+with cyan `↳ steer · turn <id>` rows for the active turn and teal `⇥ queue ·
+next turn` rows for the next turn; `pending_dock_height` reserves one trailing
+blank row so the list is visually separated from the composer slab rather than
+glued to it. The dock clears when `turn/steered` (steer injected; a cyan `↳
+<text>` row plus a dim "已注入当前 turn …" tag is appended to the transcript)
+or `turn/started` (queued item rendered as the normal `❯` user row) binds the id. Idle input is
+still echoed immediately and is not docked. The bottom status line shows
+`Enter steer · Tab queue · Esc interrupt` plus `↳ N steer` / `⇥ N queue` counts.
+Failed turn sends restore the draft via `pending_turn_sends`. The slash-palette
+Tab completion arm and the approval/user-input modal key arms take precedence.
+
 ## Non-obvious rules
 
 - Single hardware cursor. Do not draw a custom block caret in the buffer and

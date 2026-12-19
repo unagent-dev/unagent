@@ -1,4 +1,4 @@
-import { SESSION_FORMAT_VERSION, asInputId, asSessionId, isHarnessError, type SessionLogHandle } from '@unagent/contracts';
+import { SESSION_FORMAT_VERSION, asInputId, asSessionId, isHarnessError, type LoadedLog, type SessionLogHandle } from '@unagent/contracts';
 import { MemorySessionStore, eventTypes } from '@unagent/testkit';
 import { describe, expect, it } from 'vitest';
 import { EventLog, upgradeLog } from '../src/index.ts';
@@ -42,5 +42,13 @@ describe('EventLog', () => {
   it('rejects logs written by a newer format', () => {
     const newer = { header: { ...header, formatVersion: SESSION_FORMAT_VERSION + 1 }, events: [], droppedBytes: 0 };
     expect(() => upgradeLog(newer)).toThrow(/reads up to/);
+  });
+
+  it('migrates a v1 log to v2 without rewriting events', () => {
+    const v1 = { header: { formatVersion: 1, sessionId, createdAt: 0 }, events: [input(1)], droppedBytes: 0 } as unknown as LoadedLog;
+    const upgraded = upgradeLog(v1);
+    expect(upgraded.header.formatVersion).toBe(SESSION_FORMAT_VERSION);
+    expect(upgraded.events).toHaveLength(1);
+    expect(upgraded.events[0]).toMatchObject({ type: 'input/accepted', text: 'hi 1' });
   });
 });

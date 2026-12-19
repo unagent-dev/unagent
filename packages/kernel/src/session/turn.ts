@@ -35,6 +35,10 @@ export interface TurnEnv {
   maxSteps?: number | null;
   pluginEvents?: PluginEventRegistry;
   onCompactProgress?: (turnId: TurnId, progress: CompactProgress) => void;
+  /** Atomically takes steer inputs waiting for this turn at a boundary. */
+  claimSteerBatch?: () => InputId[];
+  /** Whether projected steer messages get the anchoring envelope. */
+  steerEnvelope?: () => boolean;
 }
 
 const INTERRUPTED: TurnOutcome = { status: 'interrupted', reason: 'user' };

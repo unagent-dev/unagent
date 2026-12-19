@@ -38,7 +38,12 @@ const findPendingUserInputs = (events: readonly SessionEvent[]): Map<RequestId, 
 
 const findUnconsumedInputs = (events: readonly SessionEvent[]): InputId[] => {
   const consumed = new Set<InputId>();
-  for (const event of events) if (event.type === 'turn/started') for (const id of event.inputIds) consumed.add(id);
+  for (const event of events) {
+    if (event.type === 'turn/started') for (const id of event.inputIds) consumed.add(id);
+    // Steer inputs injected at a step boundary are consumed too; otherwise a
+    // resumed log would replay them as a duplicate next turn.
+    if (event.type === 'turn/steered') for (const id of event.inputIds) consumed.add(id);
+  }
   return events.flatMap((event) => (event.type === 'input/accepted' && !consumed.has(event.inputId) ? [event.inputId] : []));
 };
 

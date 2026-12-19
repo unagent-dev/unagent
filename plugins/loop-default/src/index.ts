@@ -23,10 +23,19 @@ export const createDefaultLoop = (config: LoopDefaultConfig): AgentLoop => ({
     // keeps the old config-driven bound so older handles behave unchanged.
     const limit = turn.maxSteps === undefined ? config.maxSteps : turn.maxSteps;
     for (let step = 0; limit === null || step < limit; step += 1) {
+      // Boundary 1: every previous tool batch is logged by now; claim steers
+      // so they are part of the request this step is about to build.
+      await turn.drainSteers?.();
       const result = await turn.callModel();
       if (result.kind === 'interrupted') return { status: 'interrupted', reason: 'user' };
       if (result.kind === 'failed') return { status: 'failed', error: result.error };
-      if (result.message.toolCalls.length === 0) return { status: 'completed' };
+      if (result.message.toolCalls.length === 0) {
+        // Boundary 2: a steer may have arrived while this final response was
+        // streaming. Claim it and keep the same turn alive instead of ending.
+        const lateSteers = await turn.drainSteers?.();
+        if (lateSteers && lateSteers.length > 0) continue;
+        return { status: 'completed' };
+      }
       if (config.parallelTools) await Promise.all(result.message.toolCalls.map((call) => turn.runTool(call.id)));
       else for (const call of result.message.toolCalls) await turn.runTool(call.id);
       if (turn.signal.aborted) return { status: 'interrupted', reason: 'user' };

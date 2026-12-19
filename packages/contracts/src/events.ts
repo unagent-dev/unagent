@@ -6,12 +6,18 @@ import type { MountSlot } from './mount.ts';
 import type { AgentKind, AgentProfileSpec, MessageKind, TaskStatus } from './multiagent.ts';
 import type { UserInputAnswer, UserInputOption } from './user-input.ts';
 
-export const SESSION_FORMAT_VERSION = 1;
+export const SESSION_FORMAT_VERSION = 2;
 
 /** `parent`: a task from the agent that started this one. `peer`: a team message from another agent. */
 export type InputSource = 'local' | 'remote' | 'test' | 'parent' | 'peer';
 /** How the turn that takes an input should work; absent is the normal way. */
 export type InputMode = 'workflow';
+/**
+ * How a running input should be delivered.
+ * - `queue`: wait for the current turn to finish, then start a new turn (the historical behavior).
+ * - `steer`: claim at a safe step boundary and inject into the active turn.
+ */
+export type InputIntent = 'queue' | 'steer';
 export type ApprovalDecision = 'allow' | 'deny' | 'expired';
 export type ApprovalScope = 'once' | 'session';
 export type Risk = 'low' | 'high';
@@ -33,6 +39,11 @@ export interface SessionRuntimeConfig {
    * case the loop plugin's own configuration applies.
    */
   maxSteps?: number | null;
+  /**
+   * Whether projected mid-turn `turn/steered` messages get the anchoring
+   * envelope prefix (D2). Absent in older logs; defaults to enabled.
+   */
+  steerEnvelope?: boolean;
   /**
    * Full approval baseline (mode and lists) seeded from settings when the
    * session was created, used to shadow the process-level approver. Absent in
@@ -73,8 +84,15 @@ export interface SessionEventMap {
    * `mode: "workflow"`: the input came from /workflow <prompt> (or a task from an agent in that mode); the turn
    * that takes it gets run_script orchestration guidance, and agents started in it work the same way.
    */
-  'input/accepted': { inputId: InputId; text: string; source: InputSource; mode?: InputMode };
+  'input/accepted': { inputId: InputId; text: string; source: InputSource; mode?: InputMode; /** Delivery intent; absent on v1 logs means `queue`. */ intent?: InputIntent; /** Client idempotency key; durable so retries after a restart do not duplicate input. */ clientMessageId?: string };
   'turn/started': { turnId: TurnId; inputIds: InputId[] };
+  /**
+   * Steer inputs claimed at a safe step boundary (after the previous model
+   * message's tool results are logged, before the next request). The
+   * projection renders these user messages at this log position, inside the
+   * same turn. Consumed by recovery alongside `turn/started`.
+   */
+  'turn/steered': { turnId: TurnId; inputIds: InputId[] };
   'step/started': { turnId: TurnId; step: number };
   'model/message': { turnId: TurnId; step: number; message: AssistantMessage; partial: boolean };
   'model/attempt': { turnId: TurnId; step: number; error: string; partialText: string };
@@ -161,6 +179,7 @@ export const DURABLE_EVENTS: ReadonlySet<SessionEventType> = new Set<SessionEven
   'session/resumed',
   'session/closed',
   'input/accepted',
+  'turn/steered',
   'tool/started',
   'approval/resolved',
   'user-input/resolved',

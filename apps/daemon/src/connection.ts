@@ -12,6 +12,7 @@ import {
   readRequestId,
   readSessionHostOptions,
   readSessionId,
+  readSteerParams,
   readString,
   readUserInputDecision,
   type AttachResult,
@@ -21,7 +22,7 @@ import {
 } from '@unagent/protocol';
 import type { SetupController } from './setup.ts';
 
-export const SERVER_CAPABILITIES: Capability[] = ['session.resume', 'session.resync', 'session.options', 'approval.multi-client', 'user-input', 'daemon.control', 'commands', 'agent.send'];
+export const SERVER_CAPABILITIES: Capability[] = ['session.resume', 'session.resync', 'session.options', 'session.steer', 'approval.multi-client', 'user-input', 'daemon.control', 'commands', 'agent.send'];
 
 /** What the process that owns the server lets clients see and do. */
 export interface DaemonControl {
@@ -173,6 +174,10 @@ export class ClientConnection {
       return { sessions: cwd === undefined ? sessions : sessions.filter((summary) => summary.cwd === cwd) };
     },
     'turn.submit': async (params) => ({ inputId: await this.kernel.bus.submit(this.principal, readSessionId(params), readString(params, 'text')) }),
+    'turn.steer': async (params) => {
+      const { sessionId, text, clientMessageId } = readSteerParams(params);
+      return this.kernel.bus.steer(this.principal, sessionId, text, clientMessageId === undefined ? {} : { clientMessageId });
+    },
     'turn.interrupt': (params) => ({ interrupted: this.kernel.bus.interrupt(this.principal, readSessionId(params)) }),
     'command.list': (params) => ({ commands: this.kernel.bus.listCommands(this.principal, readSessionId(params)) }),
     'command.run': (params) =>

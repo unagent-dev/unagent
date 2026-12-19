@@ -29,6 +29,8 @@ export interface Settings {
   maxScriptCalls?: number;
   /** `[agent] script_hint_after`: direct read-only calls in a turn before a result suggests run_script; 0 turns it off. */
   scriptHintAfter?: number;
+  /** `[steer]`: mid-turn steer presentation options. */
+  steer?: { envelope?: boolean };
   /** `[mcp.servers.<name>]`: the MCP servers the daemon connects to; see mcp-settings.ts. */
   mcp?: McpServerEntry[];
   /** `[providers.<name>]`: endpoints `/model` discovers models from; see provider-settings.ts. */
@@ -178,6 +180,14 @@ const readHintAfter = (file: string, raw: unknown): number | undefined => {
   return value as number;
 };
 
+const readSteerSettings = (file: string, raw: unknown): { envelope?: boolean } | undefined => {
+  if (raw === undefined) return undefined;
+  const table = readTable(file, raw, 'steer');
+  if (table.envelope === undefined) return {};
+  if (typeof table.envelope !== 'boolean') fail(file, 'steer.envelope must be a boolean');
+  return { envelope: table.envelope as boolean };
+};
+
 /**
  * Parses and validates settings.toml. `env` supplies the `${VAR}` references an
  * MCP server's `env`, `headers` and `args` may contain, so a token never has to
@@ -192,6 +202,7 @@ export const parseSettings = (file: string, text: string, env: NodeJS.ProcessEnv
   const maxSteps = readAgentLimit(file, root.agent, 'max_steps');
   const maxScriptCalls = readAgentLimit(file, root.agent, 'max_script_calls');
   const scriptHintAfter = readHintAfter(file, root.agent);
+  const steer = readSteerSettings(file, root.steer);
   const mcp = readMcpServers(file, root.mcp, env);
   const memory = readMemorySettings(file, root.memory);
   return {
@@ -200,6 +211,7 @@ export const parseSettings = (file: string, text: string, env: NodeJS.ProcessEnv
     ...(maxSteps === undefined ? {} : { maxSteps }),
     ...(maxScriptCalls === undefined ? {} : { maxScriptCalls }),
     ...(scriptHintAfter === undefined ? {} : { scriptHintAfter }),
+    ...(steer === undefined ? {} : { steer }),
     ...(mcp.length === 0 ? {} : { mcp }),
     ...(providers.length === 0 ? {} : { providers }),
   };

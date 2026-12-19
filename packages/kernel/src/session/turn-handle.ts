@@ -2,6 +2,7 @@ import {
   HarnessError,
   type CallId,
   type CompactProgress,
+  type InputId,
   type ModelCallResult,
   type SessionApprovalPolicy,
   type SessionEventDraft,
@@ -50,6 +51,10 @@ export interface TurnControllerEnv {
   pluginEvents?: PluginEventRegistry;
   /** Ephemeral compaction progress forwarded to clients. */
   onCompactProgress?: (turnId: TurnId, progress: CompactProgress) => void;
+  /** Atomically takes steer inputs waiting for this turn at a boundary. */
+  claimSteerBatch?: () => InputId[];
+  /** Whether projected steer messages get the anchoring envelope. */
+  steerEnvelope?: () => boolean;
 }
 
 /** How the turn ended, used in the result of calls the kernel closes. */
@@ -104,6 +109,7 @@ export class TurnController {
       history: () => this.history(),
       callModel: () => this.callModel(),
       runTool: (callId: CallId) => this.runTool(callId),
+      drainSteers: () => this.drainSteers(),
     });
   }
 
@@ -132,7 +138,19 @@ export class TurnController {
 
   private async history() {
     this.assertLive();
-    return requireContext(this.env.scope).project(this.env.log.events);
+    return requireContext(this.env.scope).project(this.env.log.events, { steerEnvelope: this.env.steerEnvelope?.() ?? true });
+  }
+
+  /**
+   * Claims the active turn's pending steers at a safe boundary and logs
+   * `turn/steered` so the next model request projects them inside this turn.
+   */
+  private async drainSteers(): Promise<InputId[]> {
+    this.assertLive();
+    const ids = this.env.claimSteerBatch?.() ?? [];
+    if (ids.length === 0) return [];
+    await this.env.log.append({ type: 'turn/steered', turnId: this.env.turnId, inputIds: ids });
+    return ids;
   }
 
   private async callModel(): Promise<ModelCallResult> {
@@ -197,13 +215,14 @@ export class TurnController {
   }
 
   private modelEnv(): ModelCallEnv {
-    const { scope, cwd, maxContextTokens, turnId, log, onDelta, onReasoning, sessionPolicy, reasoningEffort, workflowMode, collaborativeAgents, presentation, pluginSettings, pluginEvents, onCompactProgress } = this.env;
+    const { scope, cwd, maxContextTokens, turnId, log, onDelta, onReasoning, sessionPolicy, reasoningEffort, workflowMode, collaborativeAgents, presentation, pluginSettings, pluginEvents, onCompactProgress, steerEnvelope } = this.env;
     return {
       scope, cwd, maxContextTokens, turnId, log, onDelta, onReasoning,
       events: () => log.events, append: (draft) => this.append(draft),
       ...(pluginEvents === undefined ? {} : { pluginEvents }),
       ...(onCompactProgress === undefined ? {} : { onCompactProgress: (progress: CompactProgress) => onCompactProgress(turnId, progress) }),
       salvageState: this.salvageState,
+      ...(steerEnvelope === undefined ? {} : { steerEnvelope }),
       ...(sessionPolicy === undefined ? {} : { sessionPolicy }),
       ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
       ...(workflowMode === undefined ? {} : { workflowMode }),

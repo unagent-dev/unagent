@@ -276,4 +276,10 @@ summary_max_chars = 100000
       expect((error as Error).message).toMatch(/^\/home\/u\/\.unAgent\/settings\.toml: \[memory\] /);
     }
   });
+
+  it('parses [steer].envelope and rejects a non-boolean value', () => {
+    expect(parse(`${MODEL}\n[steer]\nenvelope = false\n`).steer).toEqual({ envelope: false });
+    expect(parse(`${MODEL}\n[steer]\n`).steer).toEqual({});
+    expect(() => parse(`${MODEL}\n[steer]\nenvelope = "yes"\n`)).toThrow(/steer\.envelope must be a boolean/);
+  });
 });

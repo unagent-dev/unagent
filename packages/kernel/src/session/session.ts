@@ -1,4 +1,4 @@
-import { HarnessError, type CallId, type CompactProgress, type InputId, type JsonValue, type InputMode, type InputSource, type ModelChoice, type ModelDirectory, type SessionApprovalPolicy, type SpawnHandle, type SessionEvent, type SessionId, type SessionInfo, type TurnId, type Workspace } from '@unagent/contracts';
+import { HarnessError, type CallId, type InputId, type JsonValue, type InputMode, type InputSource, type ModelChoice, type ModelDirectory, type SessionApprovalPolicy, type SpawnHandle, type SessionId, type SessionInfo, type Workspace } from '@unagent/contracts';
 import { runEmit } from '../host/hooks.ts';
 import type { PluginEventRegistry } from '../host/profile-check.ts';
 import type { Scope } from '../host/scope.ts';
@@ -15,18 +15,12 @@ import { ModelSwitcher } from './model-switch.ts';
 import { latestPresentation } from './directory.ts';
 import type { PreparedCatalog } from './catalog.ts';
 import { DEFAULT_SESSION_CONFIG, type SessionConfig } from './config.ts';
+import { SteerQueue, acceptSteer, type SteerResult } from './steer-inbox.ts';
 
 export { DEFAULT_SESSION_CONFIG };
 export type { SessionConfig };
 
-export type SessionState = 'idle' | 'running' | 'closed';
-
-/** Transport-level update: logged events plus unlogged streaming deltas. */
-export type SessionUpdate =
-  | { kind: 'event'; event: SessionEvent }
-  | { kind: 'delta'; turnId: TurnId; text: string }
-  | { kind: 'reasoning'; turnId: TurnId; text: string }
-  | { kind: 'compact'; turnId: TurnId; progress: CompactProgress };
+import type { SessionState, SessionUpdate } from './session-update.ts';
 
 export interface SessionInit {
   id: SessionId;
@@ -86,7 +80,10 @@ export class Session {
   private readonly init: SessionInit;
   private readonly pipeline: ToolPipeline;
   private readonly mounts: MountTable;
+  /** Next-turn inputs, claimed wholesale when a turn starts (historical queue). */
   private readonly inbox: InputId[] = [];
+  /** Next-step steers for the active turn, claimed at safe boundaries. */
+  readonly steers = new SteerQueue();
   private readonly listeners = new Set<(update: SessionUpdate) => void>();
   private stateValue: SessionState = 'idle';
   private turnAbort: AbortController | undefined;
@@ -315,6 +312,14 @@ export class Session {
     return inputId;
   }
 
+  /** Mid-turn steer; routing and durable idempotency live in {@link acceptSteer}. */
+  steer(text: string, source: InputSource, options: { clientMessageId?: string } = {}): Promise<SteerResult> {
+    return acceptSteer(this, text, source, options);
+  }
+
+  /** True while a turn is active and its abort controller has not fired. */
+  isTurnActive(): boolean { return this.stateValue === 'running' && this.turnAbort !== undefined && !this.turnAbort.signal.aborted; }
+
   /** Re-queues inputs recovered from the log (accepted but never consumed). */
   enqueue(inputIds: InputId[]): void {
     this.assertOpen();
@@ -378,9 +383,14 @@ export class Session {
         ...(this.init.config.maxSteps === undefined ? {} : { maxSteps: this.init.config.maxSteps }),
         ...(this.init.pluginEvents === undefined ? {} : { pluginEvents: this.init.pluginEvents }),
         onCompactProgress: (turnId, progress) => this.publish({ kind: 'compact', turnId, progress }),
+        claimSteerBatch: () => this.steers.claim(),
+        steerEnvelope: () => this.init.config.steerEnvelope !== false,
       }, inputIds);
       this.turnAbort = undefined;
       this.workflowTurn = false;
+      // Steers too late for this turn are parked in the next-turn inbox; the
+      // drain loop continues with them (D1: never silently drop a steer).
+      this.steers.flushInto(this.inbox);
       // A model chosen during the turn takes over at its boundary, before the next one starts.
       await this.modelSwitch.applyPending();
     }
@@ -398,7 +408,7 @@ export class Session {
     }
   }
 
-  private assertOpen(): void {
+  assertOpen(): void {
     if (this.stateValue === 'closed') {
       throw new HarnessError('session_closed', `session ${this.id} is closed`, { cause: this.failure });
     }

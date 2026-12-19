@@ -58,6 +58,8 @@ export interface ModelCallEnv {
   collaborativeAgents?: () => boolean;
   /** Session-scoped plugin settings slices passed to prompt section builders. */
   pluginSettings?: () => Readonly<Record<string, unknown>>;
+  /** Whether projected steer messages get the anchoring envelope. */
+  steerEnvelope?: () => boolean;
 }
 
 export type StepOutcome =
@@ -159,7 +161,7 @@ const buildRequest = async (env: ModelCallEnv): Promise<ModelRequest> => {
       : undefined;
   return {
     system: withNote(await withSections(env, prompt === undefined ? '' : await prompt.build(env.cwd)), serverTools, workflowNote, codeNote),
-    messages: requireContext(env.scope).project(env.events()),
+    messages: requireContext(env.scope).project(env.events(), { steerEnvelope: env.steerEnvelope?.() }),
     tools,
     ...(serverTools.length === 0 ? {} : { serverTools }),
     // A concrete override wins for this request; null/undefined keep the provider's configured effort.

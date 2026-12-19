@@ -165,6 +165,13 @@ export const SETTINGS_REFERENCE_TEMPLATE = `# ==================================
 # # run_script for batching. Non-negative integer; 0 turns the hint off.
 # script_hint_after = 3
 
+# [steer]
+# # Mid-turn steer (press Enter while the agent is working): the message is
+# # injected at the next safe step boundary inside the same turn. The envelope
+# # prefix frames it as a correction to the original task instead of a new
+# # primary request. Set envelope = false to send steer text verbatim.
+# envelope = true
+
 
 # =============================================================================
 # 4) CROSS-SESSION MEMORY

@@ -1,4 +1,4 @@
-import type { CallId, TurnId } from './ids.ts';
+import type { CallId, InputId, TurnId } from './ids.ts';
 import type { AssistantMessage, ChatMessage, ToolResult, TurnOutcome } from './messages.ts';
 
 /** Contract versions this kernel accepts, newest first. The kernel keeps the previous major for one release. */
@@ -45,6 +45,15 @@ export interface TurnHandle {
    * most once.
    */
   runTool(callId: CallId): Promise<ToolResult>;
+  /**
+   * Claims steer inputs queued for this turn at a safe step boundary. The
+   * kernel appends `turn/steered` for the claimed ids before resolving, so the
+   * next `callModel()` includes them. Returns an empty list when nothing is
+   * pending. Optional: loops that do not call it leave steers to be drained as
+   * the next turn's queue. Must only be called after the previous model
+   * message's tool calls have all resolved (or before the first request).
+   */
+  drainSteers?(): Promise<readonly InputId[]>;
 }
 
 /** Runs the steps of one turn. The kernel writes turn/started before and turn/completed after. */

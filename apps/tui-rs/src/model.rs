@@ -57,6 +57,35 @@ pub enum Tone {
     Ok,
     Error,
     Warn,
+    /// A message steered into the active turn at a boundary.
+    Steer,
+}
+
+/// Whether a pending input targets the active turn (steer) or the next one (queue).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PendingKind {
+    Steer,
+    Queue,
+}
+
+/// An accepted input not yet delivered to the model, shown in the dock above
+/// the composer until it is claimed by `turn/steered` or bound by `turn/started`.
+#[derive(Debug, Clone)]
+pub struct PendingInput {
+    pub id: String,
+    pub text: String,
+    pub kind: PendingKind,
+    /// Turn the steer targets (the active turn at acceptance), when known.
+    pub turn_id: Option<String>,
+}
+
+impl PendingInput {
+    /// Short display id for a turn, trimmed to 8 chars.
+    pub fn short_turn_id(id: &str) -> String {
+        let trimmed = id.trim_start_matches("turn_").trim_start_matches('t');
+        let candidate = if trimmed.is_empty() { id } else { trimmed };
+        candidate.chars().take(8).collect()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -384,6 +413,16 @@ pub struct App {
     pending_agent_history: HashMap<u64, PendingAgentHistory>,
     /// `agent.send` RPC ids awaiting acknowledgement, with the drafted text to restore on error.
     pending_agent_sends: HashMap<u64, String>,
+    /// Server advertised the `session.steer` capability (newer daemon).
+    pub steer_capable: bool,
+    /// Accepted inputs waiting to be claimed (steer) or sent next turn (queue),
+    /// shown in the dock above the composer in acceptance order.
+    pub pending_inputs: Vec<PendingInput>,
+    /// Turn id/step of the turn currently running, used to label steer targets.
+    pub current_turn_id: Option<String>,
+    pub current_step: u64,
+    /// `turn.submit`/`turn.steer` RPC ids awaiting acknowledgement, with draft to restore on error.
+    pending_turn_sends: HashMap<u64, String>,
     pending_tool_details: HashMap<u64, String>,
     tool_details_loaded: HashSet<String>,
     pub pending_commands: HashSet<u64>,
@@ -493,6 +532,11 @@ impl App {
             agent_history: None,
             pending_agent_history: HashMap::new(),
             pending_agent_sends: HashMap::new(),
+            steer_capable: false,
+            pending_inputs: Vec::new(),
+            current_turn_id: None,
+            current_step: 0,
+            pending_turn_sends: HashMap::new(),
             pending_tool_details: HashMap::new(),
             tool_details_loaded: HashSet::new(),
             pending_commands: HashSet::new(),
@@ -939,15 +983,68 @@ impl App {
                 }
             }
             "input/accepted" => {
+                let input_id = event
+                    .get("inputId")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let text = event
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let is_steer = event.get("intent").and_then(Value::as_str) == Some("steer");
+                // While a turn is running, every new input is pending: steer is
+                // claimed at a boundary (dock → current turn), anything else is a
+                // next-turn queue (dock → after completion). Idle input is shown
+                // immediately as before.
+                let deferred = is_steer || self.running;
+                if deferred {
+                    if let Some(id) = input_id {
+                        self.pending_inputs.push(PendingInput {
+                            id,
+                            text: text.clone(),
+                            kind: if is_steer {
+                                PendingKind::Steer
+                            } else {
+                                PendingKind::Queue
+                            },
+                            turn_id: if is_steer {
+                                self.current_turn_id.clone()
+                            } else {
+                                None
+                            },
+                        });
+                    }
+                }
                 if !self.command_input_waiters.is_empty() {
                     self.command_input_waiters.remove(0);
-                } else {
+                } else if !deferred {
+                    self.push_line(format!("❯ {text}"), Tone::User);
+                }
+            }
+            "turn/steered" => {
+                let turn_short = event
+                    .get("turnId")
+                    .and_then(Value::as_str)
+                    .map(PendingInput::short_turn_id)
+                    .unwrap_or_default();
+                let mut injected = Vec::new();
+                if let Some(ids) = event.get("inputIds").and_then(Value::as_array) {
+                    for id in ids.iter().filter_map(Value::as_str) {
+                        if let Some(pos) = self.pending_inputs.iter().position(|item| item.id == id)
+                        {
+                            let item = self.pending_inputs.remove(pos);
+                            injected.push(item);
+                        }
+                    }
+                }
+                for item in &injected {
+                    self.push_line(format!("↳ {}", item.text), Tone::Steer);
+                }
+                if !injected.is_empty() {
                     self.push_line(
-                        format!(
-                            "❯ {}",
-                            event.get("text").and_then(Value::as_str).unwrap_or("")
-                        ),
-                        Tone::User,
+                        format!("   └ 已注入当前 turn {turn_short} · 下一步模型请求生效"),
+                        Tone::Dim,
                     );
                 }
             }
@@ -956,6 +1053,21 @@ impl App {
                 self.backlog = 0;
                 self.plan_steps.clear();
                 self.latest_plan_call_id = None;
+                self.current_step = 0;
+                if let Some(turn) = event.get("turnId").and_then(Value::as_str) {
+                    self.current_turn_id = Some(turn.to_string());
+                }
+                // Queued/deferred inputs are only now bound to a turn; render
+                // their user row at this point so ordering stays correct.
+                if let Some(ids) = event.get("inputIds").and_then(Value::as_array) {
+                    for id in ids.iter().filter_map(Value::as_str) {
+                        if let Some(pos) = self.pending_inputs.iter().position(|item| item.id == id)
+                        {
+                            let item = self.pending_inputs.remove(pos);
+                            self.push_line(format!("❯ {}", item.text), Tone::User);
+                        }
+                    }
+                }
             }
             "step/started" => {
                 if let (Some(at), Some(turn)) = (
@@ -964,6 +1076,9 @@ impl App {
                 ) {
                     let step = event.get("step").and_then(Value::as_u64).unwrap_or(0);
                     self.step_started_at.insert((turn.to_string(), step), at);
+                    if self.current_turn_id.as_deref() == Some(turn) {
+                        self.current_step = step;
+                    }
                 }
             }
             "turn/completed" => {
@@ -2065,7 +2180,43 @@ impl App {
             .sum()
     }
 
+    pub fn set_server_capabilities(&mut self, init: &Value) {
+        // Accept either the initialize result object ({ capabilities: [...] })
+        // or a bare capabilities array.
+        let capabilities = init.get("capabilities").unwrap_or(init);
+        if let Some(items) = capabilities.as_array() {
+            self.steer_capable = items
+                .iter()
+                .any(|item| item.as_str() == Some("session.steer"));
+        }
+    }
+
+    pub fn steer_pending_count(&self) -> usize {
+        self.pending_inputs
+            .iter()
+            .filter(|item| item.kind == PendingKind::Steer)
+            .count()
+    }
+
+    pub fn queue_pending_count(&self) -> usize {
+        self.pending_inputs
+            .iter()
+            .filter(|item| item.kind == PendingKind::Queue)
+            .count()
+    }
+
+    /// Enter: steer into the active turn when the daemon supports it and a turn
+    /// is running; otherwise a normal (next-turn) submit.
     pub fn submit_input(&mut self) {
+        self.submit_turn(false);
+    }
+
+    /// Tab: explicitly queue the message for the next turn.
+    pub fn submit_queued(&mut self) {
+        self.submit_turn(true);
+    }
+
+    fn submit_turn(&mut self, force_queue: bool) {
         let text = self.input.trim().to_string();
         if text.is_empty() || self.session_id.is_empty() || self.connection_status.is_some() {
             return;
@@ -2081,10 +2232,27 @@ impl App {
             );
             self.pending_agent_sends.insert(id, draft);
         } else {
-            self.send_rpc(
-                "turn.submit",
-                json!({"sessionId": self.session_id, "text": text}),
-            );
+            let steer = !force_queue && self.running && self.steer_capable;
+            let draft = self.input.clone();
+            if steer {
+                // Stable per-send id; the daemon dedupes durable retries.
+                let client_message_id = format!("tui-{}-{}", std::process::id(), self.next_rpc_id);
+                let id = self.send_rpc(
+                    "turn.steer",
+                    json!({
+                        "sessionId": self.session_id,
+                        "text": text,
+                        "clientMessageId": client_message_id,
+                    }),
+                );
+                self.pending_turn_sends.insert(id, draft);
+            } else {
+                let id = self.send_rpc(
+                    "turn.submit",
+                    json!({"sessionId": self.session_id, "text": text}),
+                );
+                self.pending_turn_sends.insert(id, draft);
+            }
         }
         self.input.clear();
         self.cursor = 0;
@@ -2553,6 +2721,21 @@ impl App {
                 } else {
                     self.push_line(format!("send to agent failed: {detail}"), Tone::Error);
                 }
+            }
+            return;
+        }
+        if let Some(draft) = self.pending_turn_sends.remove(&id) {
+            if let Some(error) = message.get("error") {
+                // Restore the draft only if the user has not started typing anew.
+                if self.input.is_empty() {
+                    self.input = draft;
+                    self.cursor = self.input.chars().count();
+                }
+                let detail = error
+                    .get("message")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("unknown error");
+                self.push_line(format!("send failed: {detail}"), Tone::Error);
             }
             return;
         }
@@ -3544,5 +3727,100 @@ mod agent_send_tests {
             .unwrap()
             .contains("agent is not open"));
         assert!(app.pending_agent_sends.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod steer_tests {
+    use super::*;
+    use std::io::BufRead;
+
+    fn app_with_pair() -> (App, std::io::BufReader<crate::transport::Stream>) {
+        let (writer, reader) = crate::transport::test_pair().expect("socket pair");
+        let mut app = App::new("/tmp".to_string(), writer, json!({}));
+        app.session_id = "sess".to_string();
+        (app, std::io::BufReader::new(reader))
+    }
+
+    fn read_frame(reader: &mut impl BufRead) -> Value {
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("frame line");
+        serde_json::from_str(line.trim()).expect("json frame")
+    }
+
+    #[test]
+    fn enter_steers_when_running_and_capable() {
+        let (mut app, mut reader) = app_with_pair();
+        app.running = true;
+        app.set_server_capabilities(&json!({ "capabilities": ["session.steer"] }));
+        app.input = "fix it".to_string();
+        app.submit_input();
+        let frame = read_frame(&mut reader);
+        assert_eq!(frame["method"], "turn.steer");
+        assert_eq!(frame["params"]["text"], "fix it");
+        assert!(frame["params"]["clientMessageId"].is_string());
+        assert!(app.input.is_empty());
+    }
+
+    #[test]
+    fn enter_submits_when_running_without_capability() {
+        let (mut app, mut reader) = app_with_pair();
+        app.running = true;
+        app.input = "go".to_string();
+        app.submit_input();
+        assert_eq!(read_frame(&mut reader)["method"], "turn.submit");
+    }
+
+    #[test]
+    fn tab_always_queues_as_submit() {
+        let (mut app, mut reader) = app_with_pair();
+        app.running = true;
+        app.steer_capable = true;
+        app.input = "later".to_string();
+        app.submit_queued();
+        assert_eq!(read_frame(&mut reader)["method"], "turn.submit");
+    }
+
+    #[test]
+    fn pending_dock_tracks_steer_and_queue_and_clears_on_delivery() {
+        let (writer, _reader) = crate::transport::test_pair().expect("socket pair");
+        let mut app = App::new("/tmp".to_string(), writer, json!({}));
+
+        // A steer is docked even if the running flag is not yet set, and is
+        // removed when the kernel logs turn/steered.
+        app.apply_event(&json!({ "seq": 1, "type": "input/accepted", "inputId": "i1", "intent": "steer", "text": "fix it" }));
+        assert_eq!(app.steer_pending_count(), 1);
+        assert_eq!(app.pending_inputs[0].kind, PendingKind::Steer);
+        app.apply_event(&json!({ "seq": 2, "type": "turn/steered", "turnId": "turn_abc123", "inputIds": ["i1"] }));
+        assert_eq!(app.steer_pending_count(), 0);
+        // The injected steer gets a distinct transcript row with its text.
+        assert!(app
+            .rows
+            .iter()
+            .any(|row| row.text.contains("fix it") && row.tone == Tone::Steer));
+
+        // A plain submit while running is a queue item until turn/started.
+        app.running = true;
+        app.apply_event(
+            &json!({ "seq": 3, "type": "input/accepted", "inputId": "i2", "text": "later task" }),
+        );
+        assert_eq!(app.queue_pending_count(), 1);
+        assert_eq!(app.pending_inputs[0].kind, PendingKind::Queue);
+        app.apply_event(
+            &json!({ "seq": 4, "type": "turn/started", "turnId": "t2", "inputIds": ["i2"] }),
+        );
+        assert_eq!(app.queue_pending_count(), 0);
+        assert!(app.rows.iter().any(|row| row.text.contains("later task")));
+    }
+
+    #[test]
+    fn idle_submit_is_not_docked() {
+        let (writer, _reader) = crate::transport::test_pair().expect("socket pair");
+        let mut app = App::new("/tmp".to_string(), writer, json!({}));
+        app.apply_event(
+            &json!({ "seq": 1, "type": "input/accepted", "inputId": "i1", "text": "hello" }),
+        );
+        assert!(app.pending_inputs.is_empty());
+        assert!(app.rows.iter().any(|row| row.text.contains("hello")));
     }
 }

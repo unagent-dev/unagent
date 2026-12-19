@@ -9,8 +9,8 @@ use ratatui::widgets::{Block, Paragraph};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::model::{
-    App, PlanStatus, PlanStep, Row, RowKind, Tone, TranscriptRenderCache, AGENT_PANEL_WINDOW,
-    APPROVAL_CHOICES,
+    App, PendingInput, PendingKind, PlanStatus, PlanStep, Row, RowKind, Tone,
+    TranscriptRenderCache, AGENT_PANEL_WINDOW, APPROVAL_CHOICES,
 };
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -40,6 +40,13 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     } else {
         1
     };
+    // Pending steer/queue tray directly above the composer (root session only).
+    let pending_height = if app.agent_history.is_none() {
+        pending_dock_height(app)
+    } else {
+        0
+    };
+    let aux_height = plan_height.saturating_add(pending_height);
     let composer_width = area.width.saturating_sub(COMPOSER_PAD_X * 2);
     let composer_content_height = u16::try_from(
         wrap_input(&app.input, app.cursor, usize::from(composer_width.max(1)))
@@ -60,9 +67,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     } else {
         0
     };
-    // transcript(3) + plan/badge rows + composer + gap + command menu + five status rows.
+    // transcript(3) + plan/badge + pending dock + composer + gap + command menu + five status rows.
     let fixed_height =
-        3 + approval_height + plan_height + composer_height + 1 + command_menu_height + 5;
+        3 + approval_height + aux_height + composer_height + 1 + command_menu_height + 5;
     let agent_panel_height = if app.agents.is_empty() {
         0
     } else {
@@ -79,7 +86,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         .map(|state| user_input_desired_height(state, area.width))
         .unwrap_or(0);
     let chrome_height = approval_height
-        + plan_height
+        + aux_height
         + composer_height
         + 1
         + command_menu_height
@@ -104,7 +111,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Constraint::Min(3),
         Constraint::Length(approval_height),
         Constraint::Length(user_input_height),
-        Constraint::Length(plan_height),
+        Constraint::Length(aux_height),
         Constraint::Length(composer_height),
         Constraint::Length(1),
         Constraint::Length(command_menu_height),
@@ -124,13 +131,28 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     } else {
         draw_transcript(frame, app, chunks[0]);
     }
-    // chunks[3] is the plan/badge area directly above the composer. The
+    // chunks[3] is the auxiliary area directly above the composer: the plan/
+    // badge slot on top and the pending steer/queue dock below. The
     // presentation tag stays pinned at the area's top-right even while a plan
     // occupies the slot; draw_plan leaves its first row blank for the badge.
+    let aux = chunks[3];
+    let plan_rect = Rect {
+        x: aux.x,
+        y: aux.y,
+        width: aux.width,
+        height: plan_height,
+    };
+    let dock_rect = Rect {
+        x: aux.x,
+        y: aux.y.saturating_add(plan_height),
+        width: aux.width,
+        height: pending_height,
+    };
     if show_plan {
-        draw_plan(frame, app, chunks[3]);
+        draw_plan(frame, app, plan_rect);
     }
-    draw_presentation_badge(frame, app, chunks[3]);
+    draw_presentation_badge(frame, app, aux);
+    draw_pending_dock(frame, app, dock_rect);
     draw_composer(frame, app, chunks[4]);
     draw_model_status(frame, app, chunks[7]);
     draw_usage_status(frame, app, chunks[9]);
@@ -658,6 +680,67 @@ fn draw_presentation_badge(frame: &mut Frame, app: &App, area: Rect) {
     );
 }
 
+const PENDING_DOCK_MAX_ROWS: usize = 3;
+
+fn pending_dock_height(app: &App) -> u16 {
+    if app.pending_inputs.is_empty() {
+        return 0;
+    }
+    // One trailing blank row separates the list from the composer slab.
+    u16::try_from(app.pending_inputs.len().min(PENDING_DOCK_MAX_ROWS) + 1).unwrap_or(1)
+}
+
+/// Backgroundless pending list above the composer: steers target the active
+/// turn (cyan) while queued messages wait for the next turn (teal). The reserved
+/// trailing row from [`pending_dock_height`] isolates it from the input slab.
+fn draw_pending_dock(frame: &mut Frame, app: &App, area: Rect) {
+    if area.height == 0 || app.pending_inputs.is_empty() {
+        return;
+    }
+    let width = usize::from(area.width.saturating_sub(1));
+    let lines: Vec<Line<'static>> = app
+        .pending_inputs
+        .iter()
+        .take(PENDING_DOCK_MAX_ROWS)
+        .map(|item| {
+            let (icon, tag, icon_style, tag_style) = match item.kind {
+                PendingKind::Steer => {
+                    let turn = item
+                        .turn_id
+                        .clone()
+                        .or_else(|| app.current_turn_id.clone())
+                        .map(|id| PendingInput::short_turn_id(&id))
+                        .unwrap_or_else(|| "?".to_string());
+                    (
+                        "↳",
+                        format!("steer · turn {turn}"),
+                        Style::default().fg(Color::Cyan).bold(),
+                        Style::default().fg(Color::Cyan),
+                    )
+                }
+                PendingKind::Queue => (
+                    "⇥",
+                    "queue · next turn".to_string(),
+                    Style::default().fg(Color::Rgb(45, 212, 191)).bold(),
+                    Style::default().fg(Color::Rgb(45, 212, 191)),
+                ),
+            };
+            let prefix = format!("  {icon} {tag}  ");
+            let text_width = width.saturating_sub(prefix.chars().count()).max(1);
+            let text = truncate_to_width(&item.text, text_width);
+            Line::from(vec![
+                Span::styled(format!("  {icon} "), icon_style),
+                Span::styled(tag, tag_style),
+                Span::styled("  ", Style::default().dim()),
+                Span::styled(text, Style::default().fg(Color::White)),
+            ])
+        })
+        .collect();
+    // No block/background: pending text stays in the transcript layer until the
+    // kernel delivers it; the extra trailing row provides the visual gap.
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
 fn draw_slash_palette(frame: &mut Frame, app: &App, composer: Rect) {
     let matches = app.slash_command_matches();
     if matches.is_empty() {
@@ -927,9 +1010,19 @@ fn draw_context_status(frame: &mut Frame, app: &App, area: Rect) {
     } else if ghostty {
         "Enter send · 拖拽选择并复制 · 点击块展开 · F2原生选择".to_string()
     } else if app.running {
+        let steering = app.steer_pending_count();
+        let queued = app.queue_pending_count();
+        let mut suffix = String::new();
+        if steering > 0 {
+            suffix.push_str(&format!(" · ↳ {steering} steer"));
+        }
+        if queued > 0 {
+            suffix.push_str(&format!(" · ⇥ {queued} queue"));
+        }
         format!(
-            "{} working · Esc interrupt · F2 native select",
-            SPINNER[app.tick % SPINNER.len()]
+            "{} working · Enter steer · Tab queue · Esc interrupt{}",
+            SPINNER[app.tick % SPINNER.len()],
+            suffix
         )
     } else {
         "Enter send · ↑↓ move · click · F2 native select".to_string()
@@ -2244,6 +2337,7 @@ fn style_for(tone: Tone) -> Style {
         Tone::Ok => Style::new().green(),
         Tone::Error => Style::new().red(),
         Tone::Warn => Style::new().yellow(),
+        Tone::Steer => Style::new().cyan().bold(),
     }
 }
 
@@ -3910,5 +4004,48 @@ mod tests {
         assert!(crate::model::App::is_openable_url("mailto:a@b.com"));
         assert!(!crate::model::App::is_openable_url("javascript:alert(1)"));
         assert!(!crate::model::App::is_openable_url("file:///etc/passwd"));
+    }
+}
+
+#[cfg(test)]
+mod steer_dock_tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+    use serde_json::json;
+
+    #[test]
+    fn pending_dock_renders_steer_and_queue() {
+        let (writer, _peer) = crate::transport::test_pair().expect("socket pair");
+        let mut app = App::new("/tmp".to_string(), writer, json!({}));
+        app.running = true;
+        app.current_turn_id = Some("turn_abc123".to_string());
+        app.pending_inputs.push(PendingInput {
+            id: "i1".to_string(),
+            text: "steer me".to_string(),
+            kind: PendingKind::Steer,
+            turn_id: Some("turn_abc123".to_string()),
+        });
+        app.pending_inputs.push(PendingInput {
+            id: "i2".to_string(),
+            text: "queue me".to_string(),
+            kind: PendingKind::Queue,
+            turn_id: None,
+        });
+        // Two item rows plus one trailing separator gap.
+        assert_eq!(pending_dock_height(&app), 3);
+
+        let mut terminal = Terminal::new(TestBackend::new(100, 40)).expect("terminal");
+        terminal.draw(|frame| draw(frame, &mut app)).expect("draw");
+        let joined: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(joined.contains("steer me"));
+        assert!(joined.contains("queue me"));
+        assert!(joined.contains("turn abc123"));
     }
 }

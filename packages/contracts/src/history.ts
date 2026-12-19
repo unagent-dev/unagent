@@ -10,7 +10,9 @@ import type { ModelRequest } from './model.ts';
 export const estimateRequestTokens = (request: Pick<ModelRequest, 'system' | 'messages' | 'tools'>): number =>
   Math.ceil(JSON.stringify(request).length / 4);
 
-/** Renders one logged tool result the way model history carries it. */
+/**
+ * Renders one logged tool result the way model history carries it.
+ */
 export const renderToolResult = (result: ToolResult): string => {
   if (result.status === 'error') return `[error:${result.code}] ${result.message}`;
   const body = typeof result.output === 'string' ? result.output : JSON.stringify(result.output);
@@ -19,15 +21,38 @@ export const renderToolResult = (result: ToolResult): string => {
 };
 
 /**
+ * Projection-only framing for steer messages. It is never written to the log;
+ * it anchors the model to the original task so a mid-turn correction is not
+ * mistaken for a new primary task (Codex issue #29582).
+ */
+export const STEER_ENVELOPE_PREFIX =
+  '（运行中补充/修正：请在继续完成原任务的前提下采纳以下内容，不要把它当成取代原任务的新主任务。）\n';
+
+export interface DeriveMessagesOptions {
+  /** Wrap `turn/steered` inputs with the anchoring prefix. Defaults to true. */
+  steerEnvelope?: boolean;
+}
+
+/**
  * Full history from the log: every user input, assistant message (with
  * reasoning) and tool result, in log order. Context plugins reuse this and
  * project compaction events / trimming on top.
  */
-export const deriveMessages = (events: readonly SessionEvent[]): ChatMessage[] => {
+export const deriveMessages = (
+  events: readonly SessionEvent[],
+  options: DeriveMessagesOptions = {},
+): ChatMessage[] => {
+  const steerEnvelope = options.steerEnvelope !== false;
   const inputs = new Map<InputId, string>();
   const messages: ChatMessage[] = [];
   // Calls a run_script made stay in the log but out of history; only the script's own result is model-visible.
   const scriptCalls = new Set(events.flatMap((event) => (event.type === 'tool/requested' && event.parent !== undefined ? [event.callId] : [])));
+  const pushInputs = (ids: readonly InputId[], envelope: boolean): void => {
+    for (const id of ids) {
+      const text = inputs.get(id) ?? '';
+      messages.push({ role: 'user', content: envelope && steerEnvelope ? `${STEER_ENVELOPE_PREFIX}${text}` : text });
+    }
+  };
   for (const event of events) {
     if (event.type === 'tool/result' && scriptCalls.has(event.callId)) continue;
     switch (event.type) {
@@ -35,7 +60,10 @@ export const deriveMessages = (events: readonly SessionEvent[]): ChatMessage[] =
         inputs.set(event.inputId, event.text);
         break;
       case 'turn/started':
-        for (const id of event.inputIds) messages.push({ role: 'user', content: inputs.get(id) ?? '' });
+        pushInputs(event.inputIds, false);
+        break;
+      case 'turn/steered':
+        pushInputs(event.inputIds, true);
         break;
       case 'model/message':
         messages.push({

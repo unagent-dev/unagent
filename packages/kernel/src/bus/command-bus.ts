@@ -4,6 +4,7 @@ import type { PluginEventRegistry } from '../host/profile-check.ts';
 import type { Scope } from '../host/scope.ts';
 import type { SessionManager } from '../session/manager.ts';
 import type { Session } from '../session/session.ts';
+import type { SteerResult } from '../session/steer-inbox.ts';
 
 export type Grant = 'session.read' | 'session.command' | 'session.approve' | 'device.create' | 'device.admin';
 export const ALL_GRANTS: readonly Grant[] = ['session.read', 'session.command', 'session.approve', 'device.create', 'device.admin'];
@@ -47,6 +48,17 @@ export class CommandBus {
   submit(principal: Principal, sessionId: SessionId, text: string): Promise<InputId> {
     this.require(principal, 'session.command');
     return this.sessions.require(sessionId).submit(text, 'local');
+  }
+
+  /** Mid-turn steer with durable client idempotency; see Session.steer. */
+  steer(
+    principal: Principal,
+    sessionId: SessionId,
+    text: string,
+    options: { clientMessageId?: string } = {},
+  ): Promise<SteerResult> {
+    this.require(principal, 'session.command');
+    return this.sessions.require(sessionId).steer(text, 'local', options);
   }
 
   /** Sends an operator message to an open subagent/collaborator below `rootId`. */
