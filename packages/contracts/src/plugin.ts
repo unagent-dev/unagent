@@ -24,10 +24,16 @@ export interface ToolRegistry {
 
 export const PROMPT_CONTRACTS = ['prompt@1'] as const;
 
+/** Options for building the base system prompt. */
+export interface PromptBuildOptions {
+  /** Final tool names exposed to this request after session filtering. Used to gate tool-specific guidance. */
+  readonly toolNames?: readonly string[];
+}
+
 /** Builds the system prompt for a session directory. Optional: without one the request has no system prompt. */
 export interface PromptBuilder {
   readonly contract: (typeof PROMPT_CONTRACTS)[number];
-  build(cwd: string): Promise<string>;
+  build(cwd: string, options?: PromptBuildOptions): Promise<string>;
 }
 
 /** Service keys. Plugins may add keys through declaration merging. */

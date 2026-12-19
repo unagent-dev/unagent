@@ -23,7 +23,7 @@ import {
 } from '@unagent/protocol';
 import type { SetupController } from './setup.ts';
 
-export const SERVER_CAPABILITIES: Capability[] = ['session.resume', 'session.resync', 'session.options', 'turn.steer', 'session.steer', 'approval.multi-client', 'user-input', 'daemon.control', 'commands', 'agent.send'];
+export const SERVER_CAPABILITIES: Capability[] = ['session.resume', 'session.resync', 'session.options', 'session.hostControls', 'turn.steer', 'session.steer', 'approval.multi-client', 'user-input', 'daemon.control', 'commands', 'agent.send'];
 
 /** What the process that owns the server lets clients see and do. */
 export interface DaemonControl {

@@ -1,4 +1,4 @@
-import type { ApprovalScope, CommandInfo, CommandResult, CompactProgress, InputId, RequestId, SessionEvent, SessionId, SessionInfo, SessionMcpServer, SessionSnapshot, SessionSummary, SessionSystemPrompt, SessionView, AgentRef, AgentStatus, TurnId, UserInputDecision } from '@unagent/contracts';
+import type { ApprovalScope, CommandInfo, CommandResult, CompactProgress, InputId, RequestId, SessionEvent, SessionHostApproval, SessionHostModel, SessionId, SessionInfo, SessionMcpServer, SessionSnapshot, SessionSummary, SessionSystemPrompt, SessionView, AgentRef, AgentStatus, TurnId, UserInputDecision } from '@unagent/contracts';
 
 export const PROTOCOL_VERSION = 1;
 export const SUPPORTED_VERSIONS: readonly number[] = [1];
@@ -8,6 +8,7 @@ export type Capability =
   | 'session.resume'
   | 'session.resync'
   | 'session.options'
+  | 'session.hostControls'
   | 'turn.steer'
   | 'session.steer'
   | 'approval.multi-client'
@@ -122,6 +123,10 @@ export interface Methods {
       systemPrompt?: SessionSystemPrompt;
       mcpServers?: SessionMcpServer[];
       skillDirs?: string[];
+      approval?: SessionHostApproval;
+      disabledTools?: string[];
+      model?: SessionHostModel;
+      reasoningEffort?: string;
     };
     result: AttachResult;
   };
@@ -133,6 +138,10 @@ export interface Methods {
       systemPrompt?: SessionSystemPrompt;
       mcpServers?: SessionMcpServer[];
       skillDirs?: string[];
+      approval?: SessionHostApproval;
+      disabledTools?: string[];
+      model?: SessionHostModel;
+      reasoningEffort?: string;
     };
     result: AttachResult;
   };

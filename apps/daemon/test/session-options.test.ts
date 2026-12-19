@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { packagesLocal } from '@unagent/plugin-packages-local';
-import type { RemoteError } from '@unagent/protocol';
+import { RemoteError } from '@unagent/protocol';
 import { FakeModel, callTool, say } from '@unagent/testkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { startTestDaemon, type TestDaemon } from '../../../test/support/daemon.ts';
@@ -130,5 +130,44 @@ describe('session.options host embedding contract', () => {
     const results = raw.events.filter((e) => e.type === 'tool/result');
     expect(results[0]).toMatchObject({ result: { status: 'ok', output: expect.stringContaining('Follow the host guide.') } });
     expect(results[1]).toMatchObject({ result: { status: 'ok', output: 'CHECK_REF_CONTENT\n' } });
+  });
+
+  it('advertises session.hostControls and validates ephemeral approval/disabledTools', async () => {
+    daemon = await startTestDaemon({ model: new FakeModel([say('ok')]) });
+    const raw = await daemon.connect();
+    const init = (await raw.initialize()) as { capabilities?: string[] };
+    expect(init.capabilities).toContain('session.hostControls');
+
+    const created = await raw.client.call('session.create', {
+      cwd: testCwd,
+      approval: { mode: 'allow-all', allowTools: ['shell'], denyTools: ['rm'] },
+      disabledTools: ['ask_human'],
+    });
+    expect(created.sessionId).toBeTruthy();
+
+    await expect(
+      raw.client.call('session.create', {
+        cwd: testCwd,
+        approval: { mode: 'bogus' as 'allow-all' },
+      }),
+    ).rejects.toBeInstanceOf(RemoteError);
+    await expect(
+      raw.client.call('session.create', { cwd: testCwd, disabledTools: 'ask_human' as unknown as string[] }),
+    ).rejects.toBeInstanceOf(RemoteError);
+    await expect(
+      raw.client.call('session.create', { cwd: testCwd, disabledTools: [''] }),
+    ).rejects.toBeInstanceOf(RemoteError);
+    await expect(
+      raw.client.call('session.create', { cwd: testCwd, model: 123 as unknown as string }),
+    ).rejects.toBeInstanceOf(RemoteError);
+    await expect(
+      raw.client.call('session.create', {
+        cwd: testCwd,
+        model: { provider: 'p' } as unknown as { provider: string; model: string },
+      }),
+    ).rejects.toBeInstanceOf(RemoteError);
+    await expect(
+      raw.client.call('session.create', { cwd: testCwd, reasoningEffort: '' }),
+    ).rejects.toBeInstanceOf(RemoteError);
   });
 });

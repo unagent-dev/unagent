@@ -9,12 +9,12 @@ import { EventLog } from '../log/event-log.ts';
 import { upgradeLog } from '../log/format.ts';
 import { recoverLog, type RecoveryResult } from './recovery.ts';
 import { Session, type SessionConfig } from './session.ts';
-import { filteredToolRegistry, layeredToolRegistry } from '../tools/registry.ts';
+import { denyFilteredToolRegistry, filteredToolRegistry, layeredToolRegistry } from '../tools/registry.ts';
 import { layeredCommandRegistry } from '../commands/registry.ts';
 import { runWaterfall } from '../host/hooks.ts';
 import type { SessionModelResolution } from './directory.ts';
 import type { Composition, PreparedCatalog } from './catalog.ts';
-import { withHostPluginSettings, withRole, withSystemPrompt } from './prompt.ts';
+import { withHostApproval, withHostPluginSettings, withRole, withSystemPrompt } from './prompt.ts';
 import { AgentTree, type ChildPlan } from './agent-tree.ts';
 import type { MountRegistry } from '../mounts/registry.ts';
 
@@ -160,6 +160,8 @@ export class SessionManager {
         sessionId: id, name: lineage.name, depth: lineage.depth, parentId: lineage.parent.sessionId, kind: lineage.kind ?? 'subagent', ...(label === '' ? {} : { label }),
       });
     }
+    // Apply host model/effort after session/created so the created event stays first.
+    await session.applyHostControls(host);
     return session;
   }
 
@@ -203,6 +205,8 @@ export class SessionManager {
       await session.restoreMounts();
       // Same rule for the model: a session that ran on a model the daemon no longer has fails here.
       await session.restoreModel();
+      // Host model/effort is a launch default; a logged model (restoreModel) wins.
+      await session.applyHostControls(host);
     } catch (error) {
       // Running it without the plugins it loaded would silently change how it behaves.
       await session.close();
@@ -251,6 +255,9 @@ export class SessionManager {
     let registry: ToolRegistry = baseTools;
     if (extra.length > 0) registry = layeredToolRegistry(registry);
     if (lineage.tools !== undefined) registry = filteredToolRegistry(registry, lineage.tools, true);
+    if (host?.disabledTools !== undefined && host.disabledTools.length > 0) {
+      registry = denyFilteredToolRegistry(registry, host.disabledTools);
+    }
     scope.provide('tools', registry);
     if (extra.length > 0) await loadPlugins(scope, extra);
     if (composition?.prompt != null) scope.provide('prompt', withRole(scope.tryGet('prompt'), composition.prompt));
@@ -279,7 +286,7 @@ export class SessionManager {
   }
 
   protected async start(id: SessionId, log: EventLog, cwd: string, lineage: Lineage, config: SessionConfig, host?: SessionHostOptions): Promise<Session> {
-    const effectiveConfig = withHostPluginSettings(config, host);
+    const effectiveConfig = withHostApproval(withHostPluginSettings(config, host), host);
     const scope = this.profile.fork(id);
     // Session-local commands layered over the shared profile/root registry, so
     // cwd-scoped contributions (project skills) never leak into other sessions.

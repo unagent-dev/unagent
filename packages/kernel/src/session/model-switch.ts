@@ -1,4 +1,4 @@
-import { HarnessError, legacyModelNameFor, type ModelChoice, type ModelDirectory, type OpenedModel } from '@unagent/contracts';
+import { HarnessError, legacyModelNameFor, type ModelChoice, type ModelDirectory, type OpenedModel, type SessionHostModel, type SessionHostOptions } from '@unagent/contracts';
 import type { Scope } from '../host/scope.ts';
 import type { EventLog } from '../log/event-log.ts';
 import { latestModel } from './directory.ts';
@@ -135,12 +135,24 @@ export class ModelSwitcher {
     await this.commit(pending.opened, pending.by, pending.effort);
   }
 
-  private async commit(opened: OpenedModel, by: string, effort: string | null | undefined): Promise<void> {
+  private async commit(
+    opened: OpenedModel,
+    by: string,
+    effort: string | null | undefined,
+    options: { readonly notify?: boolean } = {},
+  ): Promise<void> {
     // A scope refuses a second `model` of its own, so the old shadow goes first; the
     // provider is already opened, so nothing can fail between the two calls. This is
     // what makes a second switch in the same session work.
     this.disposer?.();
-    this.disposer = this.options.scope.provide('model', opened.provider);
+    const scope = this.options.scope;
+    if (this.disposer === undefined && scope.ownsService('model')) {
+      // An external initial binding (the daemon model resolver) owns the current
+      // `model`; replace it instead of throwing a duplicate.
+      this.disposer = scope.replace('model', opened.provider);
+    } else {
+      this.disposer = scope.provide('model', opened.provider);
+    }
     this.value = opened.choice.name;
     this.effortValue = effort;
     this.limit = opened.choice.contextWindow;
@@ -149,6 +161,51 @@ export class ModelSwitcher {
       type: 'model/changed', model: opened.choice.name, provider: opened.choice.provider,
       contextWindow: opened.choice.contextWindow, ...(effort === undefined ? {} : { effort }), reasoning, by,
     });
-    this.options.onChange?.(opened.choice, effort);
+    // Host selections are ephemeral: record the event for resume but never write
+    // the operator's global settings.toml via the persistent onChange hook.
+    if (options.notify !== false) this.options.onChange?.(opened.choice, effort);
+  }
+
+  /**
+   * Applies ephemeral host model/effort at launch. A model already pinned in
+   * the log (a prior host choice or an in-session `/model` switch) wins and is
+   * restored by {@link restore}; host options are a launch default only.
+   * Subagents follow their launcher and never take host options.
+   */
+  async applyHostOptions(host: SessionHostOptions | undefined, depth: number): Promise<void> {
+    if (host === undefined || depth > 0 || this.value !== null) return;
+    if (host.model !== undefined) {
+      const directory = this.options.directory;
+      if (directory === undefined) {
+        throw new HarnessError('model_unknown', 'this daemon configured no models to switch to');
+      }
+      const name = this.resolveHostName(host.model);
+      const opened = await directory.open(name);
+      await this.commit(opened, 'host', host.reasoningEffort ?? this.effortValue, { notify: false });
+    } else if (host.reasoningEffort !== undefined) {
+      this.effortValue = host.reasoningEffort;
+    }
+  }
+
+  /** Resolves a host model ref to a directory choice name. */
+  private resolveHostName(ref: SessionHostModel): string {
+    if (typeof ref === 'string') return ref;
+    const directory = this.options.directory;
+    if (directory === undefined) {
+      throw new HarnessError('model_unknown', 'this daemon configured no models to switch to');
+    }
+    const match = directory.list().find(
+      (choice) =>
+        choice.provider === ref.provider &&
+        (choice.info?.id === ref.model || choice.name === ref.model),
+    );
+    if (match === undefined) {
+      const known = directory.list().map((choice) => `${choice.provider}/${choice.info?.id ?? choice.name}`).join(', ');
+      throw new HarnessError(
+        'model_unknown',
+        `no configured model for provider "${ref.provider}" model "${ref.model}"${known === '' ? '' : `; available: ${known}`}`,
+      );
+    }
+    return match.name;
   }
 }

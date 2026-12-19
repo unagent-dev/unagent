@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   BASE_PROMPT,
+  buildBasePrompt,
   createPromptBuilder,
   discoverAgentsFiles,
   findProjectChain,
@@ -140,5 +141,24 @@ describe('layered AGENTS.md prompt files', () => {
     expect(prompt.startsWith(BASE_PROMPT)).toBe(true);
     expect(prompt).toContain('# AGENTS.md');
     expect(prompt).toContain('ALWAYS_USE_PNPM');
+  });
+});
+
+describe('tool-gated base guidance', () => {
+  const askHumanHint = 'call ask_human instead of only asking in prose';
+
+  it('keeps the historical prompt when no tool names are supplied', () => {
+    expect(buildBasePrompt(undefined)).toBe(BASE_PROMPT);
+    expect(buildBasePrompt()).toBe(BASE_PROMPT);
+  });
+
+  it('keeps the ask_human hint when the tool is available', () => {
+    expect(buildBasePrompt(['ask_human', 'shell'])).toContain(askHumanHint);
+  });
+
+  it('removes the ask_human hint when the tool is disabled', () => {
+    const prompt = buildBasePrompt(['shell', 'read_file']);
+    expect(prompt).not.toContain('ask_human');
+    expect(prompt).toContain('Use update_plan only for genuinely multi-step work');
   });
 });

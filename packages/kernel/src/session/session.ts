@@ -1,4 +1,4 @@
-import { HarnessError, type CallId, type InputId, type JsonValue, type InputMode, type InputSource, type ModelChoice, type ModelDirectory, type SessionApprovalPolicy, type SpawnHandle, type SessionId, type SessionInfo, type Workspace } from '@unagent/contracts';
+import { HarnessError, type CallId, type InputId, type JsonValue, type InputMode, type InputSource, type ModelChoice, type ModelDirectory, type SessionApprovalPolicy, type SessionHostOptions, type SpawnHandle, type SessionId, type SessionInfo, type Workspace } from '@unagent/contracts';
 import { runEmit } from '../host/hooks.ts';
 import type { PluginEventRegistry } from '../host/profile-check.ts';
 import type { Scope } from '../host/scope.ts';
@@ -298,6 +298,9 @@ export class Session {
   async restoreModel(): Promise<void> {
     await this.modelSwitch.restore();
   }
+
+  /** Applies ephemeral host model/effort at launch; logged models win on resume. */
+  applyHostControls(host?: SessionHostOptions): Promise<void> { return this.modelSwitch.applyHostOptions(host, this.depth); }
 
   subscribe(listener: (update: SessionUpdate) => void): () => void {
     this.listeners.add(listener);

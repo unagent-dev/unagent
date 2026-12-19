@@ -159,8 +159,11 @@ const buildRequest = async (env: ModelCallEnv): Promise<ModelRequest> => {
     env.workflowMode?.() === true && allToolDefinitions.some((tool) => tool.name === 'run_script')
       ? workflowNoteFor(env.collaborativeAgents?.() === true)
       : undefined;
+  const baseSystem =
+    prompt === undefined ? '' : await prompt.build(env.cwd, { toolNames: allToolDefinitions.map((tool) => tool.name) });
+  const system = withNote(await withSections(env, baseSystem), serverTools, workflowNote, codeNote);
   return {
-    system: withNote(await withSections(env, prompt === undefined ? '' : await prompt.build(env.cwd)), serverTools, workflowNote, codeNote),
+    system,
     messages: requireContext(env.scope).project(env.events(), { steerEnvelope: env.steerEnvelope?.() }),
     tools,
     ...(serverTools.length === 0 ? {} : { serverTools }),

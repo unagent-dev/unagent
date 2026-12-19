@@ -1,3 +1,4 @@
+import type { SessionApprovalMode } from './approval.ts';
 import type { McpServerConfig } from './mcp.ts';
 
 /** Ephemeral system-prompt customization supplied by an embedding host for one session launch. */
@@ -14,16 +15,45 @@ export interface SessionMcpServer {
   config: McpServerConfig;
 }
 
+/** An explicit provider/model pair; resolved against the daemon's configured models (no inline credentials). */
+export interface SessionHostModelRef {
+  provider: string;
+  model: string;
+}
+
+/** Host-selected model: a configured `[models.<name>]` name or a provider/model pair. */
+export type SessionHostModel = string | SessionHostModelRef;
+
+/**
+ * Ephemeral per-session approval policy supplied by an embedding host. When
+ * present it replaces the settings-derived approval baseline wholesale for this
+ * session (the host owns the policy it asks for). Omitted lists normalize to
+ * empty.
+ */
+export interface SessionHostApproval {
+  mode: SessionApprovalMode;
+  allowTools?: readonly string[];
+  denyTools?: readonly string[];
+}
+
 /**
  * Ephemeral host-supplied options applied when creating or cold-resuming a session.
  *
  * These options are intentionally not persisted into `session/created` so
- * transient host instructions and per-launch MCP credentials stay out of
- * session logs; embedding hosts re-supply them on resume.
+ * transient host instructions, per-launch MCP credentials and headless policy
+ * stay out of session logs; embedding hosts re-supply them on resume.
  */
 export interface SessionHostOptions {
   systemPrompt?: SessionSystemPrompt;
   mcpServers?: readonly SessionMcpServer[];
   /** Extra absolute skill root directories exposed only to this session. */
   skillDirs?: readonly string[];
+  /** Session-scoped approval policy; replaces the global settings baseline when supplied. */
+  approval?: SessionHostApproval;
+  /** Tool names removed from this session's schemas and execution (blacklist). */
+  disabledTools?: readonly string[];
+  /** Ephemeral model selection (configured name or provider/model pair); not written to settings.toml. */
+  model?: SessionHostModel;
+  /** Ephemeral thinking-effort override for this session. */
+  reasoningEffort?: string;
 }

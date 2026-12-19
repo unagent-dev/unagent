@@ -5,8 +5,8 @@ import type { SessionConfig } from './config.ts';
 /** Appends a subagent's role instructions to the system prompt it would otherwise get. */
 export const withRole = (base: PromptBuilder | undefined, role: string): PromptBuilder => ({
   contract: 'prompt@1',
-  build: async (cwd) => {
-    const prompt = base === undefined ? '' : await requireContract('prompt', base, PROMPT_CONTRACTS, ['build'], '').build(cwd);
+  build: async (cwd, options) => {
+    const prompt = base === undefined ? '' : await requireContract('prompt', base, PROMPT_CONTRACTS, ['build'], '').build(cwd, options);
     return prompt === '' ? role : `${prompt}\n\n# Your role\n\n${role}`;
   },
 });
@@ -14,12 +14,12 @@ export const withRole = (base: PromptBuilder | undefined, role: string): PromptB
 /** Applies an embedding host's ephemeral system prompt replacement or appended sections. */
 export const withSystemPrompt = (base: PromptBuilder | undefined, override: SessionSystemPrompt): PromptBuilder => ({
   contract: 'prompt@1',
-  build: async (cwd) => {
+  build: async (cwd, options) => {
     let prompt = override.replace !== undefined
       ? override.replace
       : base === undefined
         ? ''
-        : await requireContract('prompt', base, PROMPT_CONTRACTS, ['build'], '').build(cwd);
+        : await requireContract('prompt', base, PROMPT_CONTRACTS, ['build'], '').build(cwd, options);
     for (const extra of override.append ?? []) {
       if (extra === '') continue;
       prompt = prompt === '' ? extra : `${prompt}\n\n${extra}`;
@@ -41,6 +41,23 @@ export const withHostPluginSettings = (config: SessionConfig, host?: SessionHost
     pluginSettings: {
       ...(config.pluginSettings ?? {}),
       'packages-local': { ...existingSlice, extraSkillDirs: [...skillDirs] },
+    },
+  };
+};
+
+/**
+ * Applies a host-supplied approval policy wholesale (decision: "传什么用什么"):
+ * it replaces the settings-derived baseline for this ephemeral session; omitted
+ * lists normalize to empty. Returns config unchanged when the host sends none.
+ */
+export const withHostApproval = (config: SessionConfig, host?: SessionHostOptions): SessionConfig => {
+  if (host?.approval === undefined) return config;
+  return {
+    ...config,
+    approvalBaseline: {
+      mode: host.approval.mode,
+      allowTools: [...(host.approval.allowTools ?? [])],
+      denyTools: [...(host.approval.denyTools ?? [])],
     },
   };
 };

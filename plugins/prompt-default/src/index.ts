@@ -1,7 +1,7 @@
 import { configObject, configString, definePlugin } from '@unagent/contracts';
 import { createPromptBuilder, defaultUnagentHome } from './prompt.ts';
 
-export { BASE_PROMPT, createPromptBuilder, defaultPromptBuilder } from './prompt.ts';
+export { BASE_PROMPT, buildBasePrompt, createPromptBuilder, defaultPromptBuilder } from './prompt.ts';
 export {
   AGENTS_FILE,
   DEFAULT_AGENTS_MAX_CHARS,

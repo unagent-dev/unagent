@@ -1,8 +1,10 @@
 import { isAbsolute } from 'node:path';
-import { asRequestId, asSessionId, type McpServerConfig, type RequestId, type SessionHostOptions, type SessionId, type SessionMcpServer, type SessionSystemPrompt, type UserInputAnswer, type UserInputDecision } from '@unagent/contracts';
+import { asRequestId, asSessionId, type McpServerConfig, type RequestId, type SessionApprovalMode, type SessionHostApproval, type SessionHostModel, type SessionHostOptions, type SessionId, type SessionMcpServer, type SessionSystemPrompt, type UserInputAnswer, type UserInputDecision } from '@unagent/contracts';
 import { RpcError } from './errors.ts';
 
 const MCP_SERVER_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+const APPROVAL_MODES: readonly SessionApprovalMode[] = ['ask', 'read-only', 'allow-all'];
+const MAX_HOST_TOOL_NAMES = 200;
 
 /** Wire-boundary readers: validate types, ignore unknown fields. */
 export const paramsObject = (params: unknown): Record<string, unknown> => {
@@ -240,15 +242,87 @@ export const readSteerParams = (
   return { sessionId, text, ...(clientMessageId === undefined ? {} : { clientMessageId }) };
 };
 
+const readToolNameList = (value: unknown, label: string): string[] => {
+  if (!Array.isArray(value)) {
+    throw new RpcError('invalid_params', `"${label}" must be an array of tool name strings`);
+  }
+  if (value.length > MAX_HOST_TOOL_NAMES) {
+    throw new RpcError('invalid_params', `"${label}" may contain at most ${MAX_HOST_TOOL_NAMES} entries`);
+  }
+  const out: string[] = [];
+  for (const entry of value) {
+    if (typeof entry !== 'string' || entry === '' || entry.length > 128) {
+      throw new RpcError('invalid_params', `"${label}" entries must be non-empty tool name strings`);
+    }
+    if (!out.includes(entry)) out.push(entry);
+  }
+  return out;
+};
+
+const readHostApproval = (value: unknown): SessionHostApproval => {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new RpcError('invalid_params', '"approval" must be an object');
+  }
+  const obj = value as Record<string, unknown>;
+  const mode = obj.mode;
+  if (typeof mode !== 'string' || !(APPROVAL_MODES as readonly string[]).includes(mode)) {
+    throw new RpcError('invalid_params', `"approval.mode" must be one of ${APPROVAL_MODES.join(', ')}`);
+  }
+  const allowTools = obj.allowTools === undefined ? undefined : readToolNameList(obj.allowTools, 'approval.allowTools');
+  const denyTools = obj.denyTools === undefined ? undefined : readToolNameList(obj.denyTools, 'approval.denyTools');
+  return {
+    mode: mode as SessionApprovalMode,
+    ...(allowTools === undefined ? {} : { allowTools }),
+    ...(denyTools === undefined ? {} : { denyTools }),
+  };
+};
+
+const readHostModel = (value: unknown): SessionHostModel => {
+  if (typeof value === 'string') {
+    if (value === '' || value.length > 128) {
+      throw new RpcError('invalid_params', '"model" must be a non-empty model name string');
+    }
+    return value;
+  }
+  if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+    const obj = value as Record<string, unknown>;
+    const { provider, model } = obj;
+    if (typeof provider !== 'string' || provider === '' || typeof model !== 'string' || model === '') {
+      throw new RpcError('invalid_params', '"model" object must have non-empty string provider and model');
+    }
+    return { provider, model };
+  }
+  throw new RpcError('invalid_params', '"model" must be a string or { provider, model }');
+};
+
+const readReasoningEffort = (value: unknown): string => {
+  if (typeof value !== 'string' || value === '' || value.length > 64) {
+    throw new RpcError('invalid_params', '"reasoningEffort" must be a non-empty string of at most 64 characters');
+  }
+  return value;
+};
+
+const readHostModelControls = (params: Record<string, unknown>): Pick<SessionHostOptions, 'model' | 'reasoningEffort'> => ({
+  ...(params.model === undefined ? {} : { model: readHostModel(params.model) }),
+  ...(params.reasoningEffort === undefined ? {} : { reasoningEffort: readReasoningEffort(params.reasoningEffort) }),
+});
+
 /** Validates optional ephemeral host options on session.create / session.resume. */
 export const readSessionHostOptions = (params: Record<string, unknown>): SessionHostOptions | undefined => {
   const systemPrompt = params.systemPrompt === undefined ? undefined : readSystemPrompt(params.systemPrompt);
   const mcpServers = params.mcpServers === undefined ? undefined : readMcpServers(params.mcpServers);
   const skillDirs = params.skillDirs === undefined ? undefined : readSkillDirs(params.skillDirs);
-  if (systemPrompt === undefined && mcpServers === undefined && skillDirs === undefined) return undefined;
+  const approval = params.approval === undefined ? undefined : readHostApproval(params.approval);
+  const disabledTools = params.disabledTools === undefined ? undefined : readToolNameList(params.disabledTools, 'disabledTools');
+  const modelControls = readHostModelControls(params);
+  const values = [systemPrompt, mcpServers, skillDirs, approval, disabledTools, modelControls.model, modelControls.reasoningEffort];
+  if (values.every((value) => value === undefined)) return undefined;
   return {
     ...(systemPrompt === undefined ? {} : { systemPrompt }),
     ...(mcpServers === undefined ? {} : { mcpServers }),
     ...(skillDirs === undefined ? {} : { skillDirs }),
+    ...(approval === undefined ? {} : { approval }),
+    ...(disabledTools === undefined ? {} : { disabledTools }),
+    ...modelControls,
   };
 };

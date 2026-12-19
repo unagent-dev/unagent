@@ -42,6 +42,20 @@ export class Scope {
     };
   }
 
+  /**
+   * Replaces an own service binding (e.g. the model resolver's initial `model`)
+   * without throwing on a duplicate. The previous disposer remains in the
+   * scope's disposal list but becomes a no-op because its identity check no
+   * longer matches.
+   */
+  replace<K extends ServiceKey>(key: K, impl: Services[K]): Disposer {
+    this.assertLive();
+    this.services.set(key, impl);
+    return () => {
+      if (this.services.get(key) === impl) this.services.delete(key);
+    };
+  }
+
   tryGet<K extends ServiceKey>(key: K): Services[K] | undefined {
     if (this.services.has(key)) return this.services.get(key) as Services[K];
     return this.parent?.tryGet(key);

@@ -38,6 +38,21 @@ export const filteredToolRegistry = (registry: ToolRegistry, allowed: readonly s
 };
 
 /**
+ * A session view that hides `denied` tools (blacklist, the inverse of
+ * {@link filteredToolRegistry}). Registrations pass through to the underlying
+ * registry so session-scoped MCP/catalog tools added later still register; the
+ * denied names stay absent from both schemas (`list`) and execution (`get`).
+ */
+export const denyFilteredToolRegistry = (registry: ToolRegistry, denied: readonly string[]): ToolRegistry => {
+  const names = new Set(denied);
+  return {
+    register: (tool) => registry.register(tool),
+    get: (name) => (names.has(name) ? undefined : registry.get(name)),
+    list: () => registry.list().filter((tool) => !names.has(tool.name)),
+  };
+};
+
+/**
  * A subagent's own tool table on top of its parent profile's: tools registered
  * here are seen only by this session; a name may not shadow an inherited tool.
  */
