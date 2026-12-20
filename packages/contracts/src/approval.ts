@@ -45,7 +45,8 @@ export interface ApprovalRequest {
   args: JsonValue;
   annotations: ToolAnnotations;
   risk: Risk;
-  expiresAt: number;
+  /** Epoch ms for auto-expiry; null means no timeout (answer or interrupt only). */
+  expiresAt: number | null;
   /** The session's override, if the user set one; the approver merges it with its own policy. */
   session?: SessionApprovalPolicy;
 }

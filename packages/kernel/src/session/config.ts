@@ -40,7 +40,10 @@ export interface SessionConfig {
 }
 
 export const DEFAULT_SESSION_CONFIG: SessionConfig = {
-  approvalTimeoutMs: 5 * 60_000,
+  // 0 = wait indefinitely for a human answer or turn interrupt, matching Claude
+  // Code's interactive permission prompt. Embedding hosts/settings may set a
+  // positive timeout for asynchronous channels.
+  approvalTimeoutMs: 0,
   spillChars: 30_000,
   maxContextTokens: 1_000_000,
   maxScriptCalls: null,
