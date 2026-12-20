@@ -53,8 +53,10 @@ const readImageFile = async (path: string, ctx: ExecContext): Promise<ToolResult
   if (ctx.fs.readBytes === undefined) {
     return failed(`read_file cannot read image "${path}": this workspace does not support binary file reads`);
   }
-  // Resolve through the same workspace boundary as text reads before touching bytes.
-  const target = await ctx.fs.resolve(path);
+  // Resolve through the read boundary (workspace + host-granted read roots)
+  // before touching bytes; fall back to the root-only resolver on old fakes.
+  const resolveRead = ctx.fs.resolveRead ?? ctx.fs.resolve;
+  const target = await resolveRead(path);
   const bytes = await ctx.fs.readBytes(target);
   const mediaType = sniffImageMediaType(bytes);
   if (mediaType === null) {

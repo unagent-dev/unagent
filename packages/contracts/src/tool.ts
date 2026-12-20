@@ -15,6 +15,11 @@ export interface DirEntry {
 export interface FsCapability {
   /** Resolves a path against the workspace; throws WorkspaceEscapeError when it leaves the workspace. */
   resolve(path: string): Promise<string>;
+  /**
+   * Read-only resolution that also permits host-granted additional read roots
+   * (e.g. attachment cache dirs). Optional; falls back to {@link resolve}.
+   */
+  resolveRead?(path: string): Promise<string>;
   readText(path: string): Promise<string>;
   /** Reads raw bytes (e.g. an image). Optional so minimal workspaces need not provide binary reads. */
   readBytes?(path: string): Promise<Uint8Array>;
@@ -112,9 +117,14 @@ export interface Workspace {
 export const WORKSPACE_CONTRACTS = ['workspace@1'] as const;
 
 /** Opens a session's workspace: the file and shell capabilities tools receive. */
+export interface WorkspaceOpenOptions {
+  /** Absolute, trusted directories the session may read outside the workspace (read-only). */
+  readonly additionalReadRoots?: readonly string[];
+}
+
 export interface WorkspaceProvider {
   readonly contract: (typeof WORKSPACE_CONTRACTS)[number];
-  open(cwd: string): Promise<Workspace>;
+  open(cwd: string, options?: WorkspaceOpenOptions): Promise<Workspace>;
 }
 
 export interface SchemaValidator {

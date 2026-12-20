@@ -133,6 +133,7 @@ export interface Methods {
       model?: SessionHostModel;
       reasoningEffort?: string;
       outputSchema?: JsonSchema;
+      allowedReadRoots?: string[];
     };
     result: AttachResult;
   };
@@ -149,6 +150,7 @@ export interface Methods {
       model?: SessionHostModel;
       reasoningEffort?: string;
       outputSchema?: JsonSchema;
+      allowedReadRoots?: string[];
     };
     result: AttachResult;
   };

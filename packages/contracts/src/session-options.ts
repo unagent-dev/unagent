@@ -59,4 +59,10 @@ export interface SessionHostOptions {
   reasoningEffort?: string;
   /** Session-default JSON Schema for the final assistant output; ephemeral, not written to settings. */
   outputSchema?: JsonSchema;
+  /**
+   * Absolute host-granted directories the session may READ outside the cwd
+   * (e.g. downloaded attachment/cache dirs). Read-only; writes stay in cwd.
+   * Ephemeral and re-supplied on resume.
+   */
+  allowedReadRoots?: readonly string[];
 }

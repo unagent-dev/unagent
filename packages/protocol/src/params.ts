@@ -235,6 +235,27 @@ const readHostModelControls = (params: Record<string, unknown>): Pick<SessionHos
   ...(params.reasoningEffort === undefined ? {} : { reasoningEffort: readReasoningEffort(params.reasoningEffort) }),
 });
 
+const MAX_ALLOWED_READ_ROOTS = 32;
+
+/** Host-granted extra read-only roots; must be absolute paths. Undefined is omitted. */
+const readAllowedReadRoots = (value: unknown): string[] | undefined => {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) {
+    throw new RpcError('invalid_params', '"allowedReadRoots" must be an array of absolute paths');
+  }
+  if (value.length > MAX_ALLOWED_READ_ROOTS) {
+    throw new RpcError('invalid_params', `"allowedReadRoots" may contain at most ${MAX_ALLOWED_READ_ROOTS} entries`);
+  }
+  const out: string[] = [];
+  for (const entry of value) {
+    if (typeof entry !== 'string' || entry === '' || !isAbsolute(entry)) {
+      throw new RpcError('invalid_params', '"allowedReadRoots" entries must be absolute path strings');
+    }
+    out.push(entry);
+  }
+  return out;
+};
+
 /** Validates optional ephemeral host options on session.create / session.resume. */
 export const readSessionHostOptions = (params: Record<string, unknown>): SessionHostOptions | undefined => {
   const systemPrompt = params.systemPrompt === undefined ? undefined : readSystemPrompt(params.systemPrompt);
@@ -244,7 +265,8 @@ export const readSessionHostOptions = (params: Record<string, unknown>): Session
   const disabledTools = params.disabledTools === undefined ? undefined : readToolNameList(params.disabledTools, 'disabledTools');
   const modelControls = readHostModelControls(params);
   const outputSchema = params.outputSchema === undefined ? undefined : readOutputSchema(params.outputSchema);
-  const values = [systemPrompt, mcpServers, skillDirs, approval, disabledTools, modelControls.model, modelControls.reasoningEffort, outputSchema];
+  const allowedReadRoots = readAllowedReadRoots(params.allowedReadRoots);
+  const values = [systemPrompt, mcpServers, skillDirs, approval, disabledTools, modelControls.model, modelControls.reasoningEffort, outputSchema, allowedReadRoots];
   if (values.every((value) => value === undefined)) return undefined;
   return {
     ...(systemPrompt === undefined ? {} : { systemPrompt }),
@@ -253,5 +275,6 @@ export const readSessionHostOptions = (params: Record<string, unknown>): Session
     ...(approval === undefined ? {} : { approval }),
     ...(disabledTools === undefined ? {} : { disabledTools }),
     ...modelControls, ...(outputSchema === undefined ? {} : { outputSchema }),
+    ...(allowedReadRoots === undefined ? {} : { allowedReadRoots }),
   };
 };

@@ -38,6 +38,11 @@ interface Lineage {
   composition?: Composition | null;
 }
 
+const workspaceOpenOptions = (host?: SessionHostOptions) =>
+  host?.allowedReadRoots !== undefined && host.allowedReadRoots.length > 0
+    ? { additionalReadRoots: [...host.allowedReadRoots] }
+    : undefined;
+
 export class SessionManager {
   private readonly profile: Scope;
   private readonly config: SessionConfigResolver;
@@ -325,7 +330,7 @@ export class SessionManager {
       });
     }
     const provider = requireContract('workspace', scope.tryGet('workspace'), WORKSPACE_CONTRACTS, ['open'], 'add workspace-local to the profile');
-    const workspace = await provider.open(cwd);
+    const workspace = await provider.open(cwd, workspaceOpenOptions(host));
     // Let profile plugins contribute session-scoped commands before the session
     // is served; a contributor failure must not prevent the session from starting.
     try {
