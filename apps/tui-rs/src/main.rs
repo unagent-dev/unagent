@@ -1,3 +1,4 @@
+mod attachments;
 mod avatar;
 mod cursor_backend;
 mod daemon;

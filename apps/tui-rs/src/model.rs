@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::attachments::{self, PendingAttachment};
 use crate::transport::Stream;
 
 use serde_json::{json, Value};
@@ -77,6 +78,8 @@ pub struct PendingInput {
     pub kind: PendingKind,
     /// Turn the steer targets (the active turn at acceptance), when known.
     pub turn_id: Option<String>,
+    /// File names of images carried by this input (empty for text-only).
+    pub image_names: Vec<String>,
 }
 
 impl PendingInput {
@@ -86,6 +89,35 @@ impl PendingInput {
         let candidate = if trimmed.is_empty() { id } else { trimmed };
         candidate.chars().take(8).collect()
     }
+
+    /// Text shown in the dock / transcript for this input: the message text,
+    /// or an image marker when the submission was image-only.
+    pub fn display_text(&self) -> String {
+        if !self.text.trim().is_empty() {
+            return self.text.clone();
+        }
+        if self.image_names.is_empty() {
+            return self.text.clone();
+        }
+        format!("📎 {}", self.image_names.join(", "))
+    }
+}
+
+/// One `attachment.put` request awaiting its response. Used to label failures
+/// with the local file name and to drop the waiter when a reconnect orphans it.
+#[derive(Debug, Clone)]
+struct AttachmentUpload {
+    name: String,
+    size: u64,
+}
+
+/// A `turn.submit`/`turn.steer` request awaiting acknowledgement. `draft` is
+/// restored into the composer on RPC failure; `attachment_ids` are the staged
+/// refs carried by this submit so a successful ack removes exactly those chips.
+#[derive(Debug, Clone)]
+struct PendingTurnSend {
+    draft: String,
+    attachment_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -397,6 +429,9 @@ pub struct App {
     pub connection_status: Option<String>,
     pub transcript_render_cache: Option<TranscriptRenderCache>,
     pub commands: Vec<Value>,
+    /// Client-side slash commands that are not provided by the daemon
+    /// (currently `/image`). Merged into the completion palette.
+    client_commands: Vec<Value>,
     pub agents: Vec<Value>,
     pub command_index: usize,
     pub confirmed_command: Option<String>,
@@ -422,7 +457,11 @@ pub struct App {
     pub current_turn_id: Option<String>,
     pub current_step: u64,
     /// `turn.submit`/`turn.steer` RPC ids awaiting acknowledgement, with draft to restore on error.
-    pending_turn_sends: HashMap<u64, String>,
+    pending_turn_sends: HashMap<u64, PendingTurnSend>,
+    /// Images uploaded and staged for the next root-session submission.
+    pub pending_attachments: Vec<PendingAttachment>,
+    /// In-flight `attachment.put` requests keyed by RPC id.
+    attachment_uploads: HashMap<u64, AttachmentUpload>,
     pending_tool_details: HashMap<u64, String>,
     tool_details_loaded: HashSet<String>,
     pub pending_commands: HashSet<u64>,
@@ -516,6 +555,12 @@ impl App {
             connection_status: None,
             transcript_render_cache: None,
             commands: Vec::new(),
+            client_commands: vec![json!({
+                "name": "image",
+                "description": "Attach local images (png/jpeg/webp/gif) to the next message",
+                "argumentHint": "<path> [path ...]",
+                "selection": "run",
+            })],
             agents: Vec::new(),
             running_tools: HashSet::new(),
             nested_tools: HashSet::new(),
@@ -537,6 +582,8 @@ impl App {
             current_turn_id: None,
             current_step: 0,
             pending_turn_sends: HashMap::new(),
+            pending_attachments: Vec::new(),
+            attachment_uploads: HashMap::new(),
             pending_tool_details: HashMap::new(),
             tool_details_loaded: HashSet::new(),
             pending_commands: HashSet::new(),
@@ -670,6 +717,10 @@ impl App {
         self.pending_commands.clear();
         self.pending_tool_details.clear();
         self.pending_agent_history.clear();
+        // In-flight uploads may have reached the daemon but their responses are
+        // lost; their ids cannot be recovered, so drop the waiters. Completed
+        // chips survive a same-session reconnect and remain submittable.
+        self.attachment_uploads.clear();
         self.stream_text.clear();
         self.stream_reasoning.clear();
         self.reasoning_started_at = None;
@@ -683,11 +734,18 @@ impl App {
         if let Some(subagents) = result.get("subagents").and_then(Value::as_array) {
             self.agents = subagents.clone();
         }
-        self.session_id = result
+        let new_session_id = result
             .get("sessionId")
             .and_then(Value::as_str)
             .unwrap_or("unknown")
             .to_string();
+        // Attachment refs are session-scoped on the daemon. A genuinely new or
+        // switched session must not inherit staged images from the previous one.
+        if !self.session_id.is_empty() && new_session_id != self.session_id {
+            self.pending_attachments.clear();
+            self.attachment_uploads.clear();
+        }
+        self.session_id = new_session_id;
         // Keep last_seq at zero while replaying attach events: apply_event uses it
         // for live-notification deduplication and would otherwise skip every event.
         self.last_seq = 0;
@@ -943,6 +1001,19 @@ impl App {
         }
     }
 
+    /// Renders the immediate (non-deferred) echo of an accepted input, adding
+    /// one dim line per image when the message carried attachments.
+    fn push_accepted_user_echo(&mut self, text: &str, image_names: &[String]) {
+        if text.is_empty() && !image_names.is_empty() {
+            self.push_line(format!("❯ 📎 {}", image_names.join(", ")), Tone::User);
+            return;
+        }
+        self.push_line(format!("❯ {text}"), Tone::User);
+        for name in image_names {
+            self.push_line(format!("   📎 {name}"), Tone::Dim);
+        }
+    }
+
     fn apply_event(&mut self, event: &Value) {
         let seq = event.get("seq").and_then(Value::as_u64).unwrap_or(0);
         if seq != 0 && seq <= self.last_seq {
@@ -992,6 +1063,21 @@ impl App {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
+                let image_names = event
+                    .get("attachments")
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|attachment| {
+                                attachment
+                                    .get("name")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string)
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
                 let is_steer = event.get("intent").and_then(Value::as_str) == Some("steer");
                 // While a turn is running, every new input is pending: steer is
                 // claimed at a boundary (dock → current turn), anything else is a
@@ -1013,13 +1099,14 @@ impl App {
                             } else {
                                 None
                             },
+                            image_names: image_names.clone(),
                         });
                     }
                 }
                 if !self.command_input_waiters.is_empty() {
                     self.command_input_waiters.remove(0);
                 } else if !deferred {
-                    self.push_line(format!("❯ {text}"), Tone::User);
+                    self.push_accepted_user_echo(&text, &image_names);
                 }
             }
             "turn/steered" => {
@@ -1039,7 +1126,7 @@ impl App {
                     }
                 }
                 for item in &injected {
-                    self.push_line(format!("↳ {}", item.text), Tone::Steer);
+                    self.push_line(format!("↳ {}", item.display_text()), Tone::Steer);
                 }
                 if !injected.is_empty() {
                     self.push_line(
@@ -1064,7 +1151,7 @@ impl App {
                         if let Some(pos) = self.pending_inputs.iter().position(|item| item.id == id)
                         {
                             let item = self.pending_inputs.remove(pos);
-                            self.push_line(format!("❯ {}", item.text), Tone::User);
+                            self.push_line(format!("❯ {}", item.display_text()), Tone::User);
                         }
                     }
                 }
@@ -2218,12 +2305,25 @@ impl App {
 
     fn submit_turn(&mut self, force_queue: bool) {
         let text = self.input.trim().to_string();
-        if text.is_empty() || self.session_id.is_empty() || self.connection_status.is_some() {
+        let has_attachments = !self.pending_attachments.is_empty();
+        // Image-only submissions are valid when attachments are staged.
+        if (text.is_empty() && !has_attachments)
+            || self.session_id.is_empty()
+            || self.connection_status.is_some()
+        {
             return;
         }
         // While viewing a subagent/collaborator transcript, address that agent
         // directly instead of the root session.
         if let Some(view) = self.agent_history.as_ref() {
+            // `agent.send` has no attachment field; never silently drop images.
+            if has_attachments {
+                self.push_line(
+                    "attachments can only be sent to the main session · run /image clear to remove them",
+                    Tone::Warn,
+                );
+                return;
+            }
             let agent_id = view.id.clone();
             let draft = self.input.clone();
             let id = self.send_rpc(
@@ -2232,8 +2332,13 @@ impl App {
             );
             self.pending_agent_sends.insert(id, draft);
         } else {
-            let steer = !force_queue && self.running && self.steer_capable;
+            // Legacy `turn.steer` does not accept attachment refs; image turns
+            // always go through `turn.submit`, which validates empty text with
+            // attachments and supports delivery/queue semantics.
+            let steer = !force_queue && self.running && self.steer_capable && !has_attachments;
             let draft = self.input.clone();
+            let attachment_ids: Vec<String> =
+                self.pending_attachments.iter().map(|a| a.id.clone()).collect();
             if steer {
                 // Stable per-send id; the daemon dedupes durable retries.
                 let client_message_id = format!("tui-{}-{}", std::process::id(), self.next_rpc_id);
@@ -2245,13 +2350,24 @@ impl App {
                         "clientMessageId": client_message_id,
                     }),
                 );
-                self.pending_turn_sends.insert(id, draft);
-            } else {
-                let id = self.send_rpc(
-                    "turn.submit",
-                    json!({"sessionId": self.session_id, "text": text}),
+                self.pending_turn_sends.insert(
+                    id,
+                    PendingTurnSend {
+                        draft,
+                        attachment_ids: Vec::new(),
+                    },
                 );
-                self.pending_turn_sends.insert(id, draft);
+            } else {
+                let params =
+                    attachments::submit_params(&self.session_id, &text, &self.pending_attachments);
+                let id = self.send_rpc("turn.submit", params);
+                self.pending_turn_sends.insert(
+                    id,
+                    PendingTurnSend {
+                        draft,
+                        attachment_ids,
+                    },
+                );
             }
         }
         self.input.clear();
@@ -2680,7 +2796,7 @@ impl App {
             Some((name, args)) => (name.trim(), args.trim()),
             None => (line.trim(), ""),
         };
-        if name.is_empty() || self.session_id.is_empty() {
+        if name.is_empty() {
             return;
         }
         if echo {
@@ -2688,6 +2804,15 @@ impl App {
                 format!("❯ /{name} {args}").trim_end().to_string(),
                 Tone::User,
             );
+        }
+        // `/image` is a client-side command: it reads local files and calls
+        // `attachment.put` before the refs can be submitted.
+        if name == "image" {
+            self.run_image_command(args);
+            return;
+        }
+        if self.session_id.is_empty() {
+            return;
         }
         let id = self.send_rpc(
             "command.run",
@@ -2699,6 +2824,117 @@ impl App {
             // event. The optimistic slash row is the one transcript entry we keep.
             self.command_input_waiters.push(id);
         }
+    }
+
+    /// `/image <path> [paths...]` plus `clear`/`remove <n>` staging controls.
+    fn run_image_command(&mut self, args: &str) {
+        let trimmed = args.trim();
+        if trimmed.is_empty() {
+            self.push_line(
+                "usage: /image <path> [path ...] · /image clear · /image remove <n>",
+                Tone::Warn,
+            );
+            return;
+        }
+        let first = trimmed.split_whitespace().next().unwrap_or("");
+        if first == "clear" {
+            let removed = self.clear_image_attachments();
+            self.push_line(
+                format!("cleared {removed} pending image attachment(s)"),
+                Tone::Dim,
+            );
+            return;
+        }
+        if first == "remove" {
+            self.remove_image_arg(trimmed);
+            return;
+        }
+        if self.session_id.is_empty() {
+            self.push_line("image: no active session", Tone::Error);
+            return;
+        }
+        let tokens = match attachments::tokenize_paths(trimmed) {
+            Ok(tokens) => tokens,
+            Err(error) => {
+                self.push_line(format!("image: {error}"), Tone::Error);
+                return;
+            }
+        };
+        if tokens.is_empty() {
+            self.push_line(
+                "usage: /image <path> [path ...] · /image clear · /image remove <n>",
+                Tone::Warn,
+            );
+            return;
+        }
+        for token in tokens {
+            let staged = self.pending_attachments.len() + self.attachment_uploads.len();
+            if staged >= attachments::MAX_PENDING_IMAGES {
+                self.push_line(
+                    format!(
+                        "✗ {token}: at most {} images can be attached per message",
+                        attachments::MAX_PENDING_IMAGES
+                    ),
+                    Tone::Error,
+                );
+                continue;
+            }
+            let prepared = match attachments::prepare_image(&token, &self.cwd) {
+                Ok(prepared) => prepared,
+                Err(error) => {
+                    self.push_line(format!("✗ {error}"), Tone::Error);
+                    continue;
+                }
+            };
+            let data = crate::kitty_img::base64_encode(&prepared.bytes);
+            let id = self.send_rpc(
+                "attachment.put",
+                attachments::put_params(
+                    &self.session_id,
+                    &data,
+                    prepared.media_type,
+                    &prepared.file_name,
+                ),
+            );
+            self.attachment_uploads.insert(
+                id,
+                AttachmentUpload {
+                    name: prepared.file_name,
+                    size: prepared.bytes.len() as u64,
+                },
+            );
+        }
+    }
+
+    fn remove_image_arg(&mut self, args: &str) {
+        let index_text = args.strip_prefix("remove").unwrap_or("").trim();
+        let index: usize = match index_text.parse() {
+            Ok(index) => index,
+            Err(_) => {
+                self.push_line("usage: /image remove <n> (1-based chip number)", Tone::Warn);
+                return;
+            }
+        };
+        if index == 0 || index > self.pending_attachments.len() {
+            self.push_line(
+                format!(
+                    "image #{index} does not exist · {} pending",
+                    self.pending_attachments.len()
+                ),
+                Tone::Error,
+            );
+            return;
+        }
+        let removed = self.pending_attachments.remove(index - 1);
+        self.push_line(format!("removed image {}", removed.name), Tone::Dim);
+    }
+
+    /// Removes every staged chip and any in-flight upload waiters.
+    fn clear_image_attachments(&mut self) -> usize {
+        let count = self.pending_attachments.len();
+        self.pending_attachments.clear();
+        self.attachment_uploads.clear();
+        count
     }
 
     fn handle_rpc_response(&mut self, message: Value) {
@@ -2724,11 +2960,11 @@ impl App {
             }
             return;
         }
-        if let Some(draft) = self.pending_turn_sends.remove(&id) {
+        if let Some(pending) = self.pending_turn_sends.remove(&id) {
             if let Some(error) = message.get("error") {
                 // Restore the draft only if the user has not started typing anew.
                 if self.input.is_empty() {
-                    self.input = draft;
+                    self.input = pending.draft;
                     self.cursor = self.input.chars().count();
                 }
                 let detail = error
@@ -2736,6 +2972,47 @@ impl App {
                     .and_then(|value| value.as_str())
                     .unwrap_or("unknown error");
                 self.push_line(format!("send failed: {detail}"), Tone::Error);
+            } else if !pending.attachment_ids.is_empty() {
+                // The daemon accepted the refs; their ids now live in the event
+                // log. Remove exactly the chips this submit carried so images
+                // staged afterwards are preserved. On RPC error the chips stay.
+                let sent: HashSet<&str> =
+                    pending.attachment_ids.iter().map(String::as_str).collect();
+                self.pending_attachments
+                    .retain(|attachment| !sent.contains(attachment.id.as_str()));
+            }
+            return;
+        }
+        if let Some(upload) = self.attachment_uploads.remove(&id) {
+            if let Some(error) = message.get("error") {
+                let detail = error
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown error");
+                let mut message_text =
+                    format!("image upload failed for {}: {detail}", upload.name);
+                if detail.contains("method not found") || detail.contains("attachment.put") {
+                    message_text.push_str(" · the daemon may predate image attachments");
+                }
+                self.push_line(message_text, Tone::Error);
+            } else {
+                let meta = message
+                    .get("result")
+                    .and_then(attachments::parse_put_result);
+                match meta {
+                    Some(meta) => {
+                        self.pending_attachments.push(PendingAttachment {
+                            id: meta.id,
+                            name: upload.name,
+                            media_type: meta.media_type,
+                            size: if meta.size > 0 { meta.size } else { upload.size },
+                        });
+                    }
+                    None => self.push_line(
+                        format!("image upload failed for {}: malformed response", upload.name),
+                        Tone::Error,
+                    ),
+                }
             }
             return;
         }
@@ -2856,7 +3133,9 @@ impl App {
         let mut name_matches = Vec::new();
         let mut short_matches = Vec::new();
         let mut alias_matches = Vec::new();
-        for command in &self.commands {
+        // Client-built-ins (e.g. `/image`) precede daemon commands so they stay
+        // visible under the palette's 8-entry cap for the empty `/` prefix.
+        for command in self.client_commands.iter().chain(self.commands.iter()) {
             let Some(name) = command.get("name").and_then(Value::as_str) else {
                 continue;
             };
@@ -3830,5 +4109,233 @@ mod steer_tests {
         );
         assert!(app.pending_inputs.is_empty());
         assert!(app.rows.iter().any(|row| row.text.contains("hello")));
+    }
+}
+
+#[cfg(test)]
+mod image_attachment_tests {
+    use super::*;
+    use std::fs;
+    use std::io::BufRead;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    const PNG_BYTES: &[u8] = &[
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x01, 0x02,
+    ];
+
+    fn app_with_pair() -> (App, std::io::BufReader<crate::transport::Stream>) {
+        let (writer, reader) = crate::transport::test_pair().expect("socket pair");
+        let mut app = App::new("/tmp".to_string(), writer, json!({}));
+        app.session_id = "sess-img".to_string();
+        (app, std::io::BufReader::new(reader))
+    }
+
+    fn temp_png(name: &str) -> std::path::PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "unagent-model-img-{name}-{nanos}-{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        fs::write(&path, PNG_BYTES).unwrap();
+        path
+    }
+
+    fn read_frame(reader: &mut impl BufRead) -> Value {
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("frame line");
+        serde_json::from_str(line.trim()).expect("json frame")
+    }
+
+    fn chip(id: &str, name: &str) -> PendingAttachment {
+        PendingAttachment {
+            id: id.to_string(),
+            name: name.to_string(),
+            media_type: "image/png".to_string(),
+            size: 11,
+        }
+    }
+
+    #[test]
+    fn image_command_puts_each_file_and_adds_chip_after_ok_response() {
+        let path = temp_png("photo.png");
+        let (mut app, mut reader) = app_with_pair();
+        app.run_command_line(&format!("/image \"{}\"", path.display()));
+
+        let frame = read_frame(&mut reader);
+        assert_eq!(frame["method"], "attachment.put");
+        assert_eq!(frame["params"]["sessionId"], "sess-img");
+        assert_eq!(frame["params"]["name"], "photo.png");
+        assert_eq!(frame["params"]["mediaType"], "image/png");
+        assert_eq!(
+            frame["params"]["data"],
+            crate::kitty_img::base64_encode(PNG_BYTES)
+        );
+        assert_eq!(app.attachment_uploads.len(), 1);
+
+        let id = *app.attachment_uploads.keys().next().unwrap();
+        app.handle_rpc_response(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {"attachment": {
+                "id": "att_1", "mediaType": "image/png", "sha256": "ab",
+                "size": PNG_BYTES.len(), "locator": "blob:ab", "name": "photo.png"
+            }}
+        }));
+        assert_eq!(app.pending_attachments.len(), 1);
+        assert_eq!(app.pending_attachments[0].id, "att_1");
+        assert_eq!(app.pending_attachments[0].name, "photo.png");
+        assert_eq!(app.pending_attachments[0].size, PNG_BYTES.len() as u64);
+        assert!(app.attachment_uploads.is_empty());
+        fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn image_command_reports_missing_or_non_image_files() {
+        let (mut app, _reader) = app_with_pair();
+        app.run_command_line("/image /definitely/not/here/unagent-x.png");
+        assert!(app.pending_attachments.is_empty());
+        assert!(app.attachment_uploads.is_empty());
+        assert!(app.rows.iter().any(|row| row.text.contains("cannot access")));
+
+        let text_path = temp_png("notpng.png");
+        fs::write(&text_path, b"plain text").unwrap();
+        app.run_command_line(&format!("/image \"{}\"", text_path.display()));
+        assert!(app
+            .rows
+            .iter()
+            .any(|row| row.text.contains("not a supported image")));
+        fs::remove_dir_all(text_path.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn image_rpc_error_is_visible_and_does_not_stage_chip() {
+        let path = temp_png("bad.png");
+        let (mut app, _reader) = app_with_pair();
+        app.run_command_line(&format!("/image \"{}\"", path.display()));
+        let id = *app.attachment_uploads.keys().next().unwrap();
+        app.handle_rpc_response(json!({
+            "jsonrpc": "2.0", "id": id,
+            "error": {"code": -32601, "message": "method not found: attachment.put"}
+        }));
+        assert!(app.pending_attachments.is_empty());
+        assert!(app.rows.iter().any(|row| row.text.contains("image upload failed")));
+        assert!(app.rows.iter().any(|row| row.text.contains("predate image attachments")));
+        fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn image_clear_and_remove_manage_chips() {
+        let (mut app, _reader) = app_with_pair();
+        app.pending_attachments.push(chip("att_1", "a.png"));
+        app.pending_attachments.push(chip("att_2", "b.png"));
+
+        app.run_command_line("/image remove 1");
+        assert_eq!(app.pending_attachments.len(), 1);
+        assert_eq!(app.pending_attachments[0].name, "b.png");
+
+        app.run_command_line("/image remove 9");
+        assert_eq!(app.pending_attachments.len(), 1);
+        assert!(app.rows.iter().any(|row| row.text.contains("does not exist")));
+
+        app.run_command_line("/image clear");
+        assert!(app.pending_attachments.is_empty());
+        assert!(app.rows.iter().any(|row| row.text.contains("cleared 1")));
+    }
+
+    #[test]
+    fn image_is_offered_in_slash_palette_and_first_for_empty_prefix() {
+        let (mut app, _reader) = app_with_pair();
+        app.input = "/imag".to_string();
+        assert!(app
+            .slash_command_matches()
+            .iter()
+            .any(|command| command.get("name").and_then(Value::as_str) == Some("image")));
+
+        app.input = "/".to_string();
+        let matches = app.slash_command_matches();
+        assert_eq!(
+            matches.first().and_then(|command| command.get("name").and_then(Value::as_str)),
+            Some("image")
+        );
+    }
+
+    #[test]
+    fn image_usage_line_on_empty_args() {
+        let (mut app, _reader) = app_with_pair();
+        app.run_command_line("/image");
+        assert!(app.rows.iter().any(|row| row.text.contains("usage: /image")));
+    }
+
+    #[test]
+    fn submit_with_chips_sends_refs_empty_text_and_clears_on_ack() {
+        let (mut app, mut reader) = app_with_pair();
+        app.pending_attachments.push(chip("att_1", "photo.png"));
+        app.input = String::new();
+        app.submit_input();
+
+        let frame = read_frame(&mut reader);
+        assert_eq!(frame["method"], "turn.submit");
+        assert_eq!(frame["params"]["text"], "");
+        assert_eq!(frame["params"]["attachments"], json!([{"id": "att_1"}]));
+        assert!(app.input.is_empty());
+
+        let id = *app.pending_turn_sends.keys().next().unwrap();
+        app.handle_rpc_response(json!({"jsonrpc": "2.0", "id": id, "result": {"inputId": "in_1"}}));
+        assert!(app.pending_attachments.is_empty());
+    }
+
+    #[test]
+    fn submit_with_chips_keeps_them_when_rpc_errors_for_retry() {
+        let (mut app, mut reader) = app_with_pair();
+        app.pending_attachments.push(chip("att_1", "photo.png"));
+        app.submit_input();
+        let frame = read_frame(&mut reader);
+        assert_eq!(frame["params"]["attachments"][0]["id"], "att_1");
+
+        let id = *app.pending_turn_sends.keys().next().unwrap();
+        app.handle_rpc_response(json!({
+            "jsonrpc": "2.0", "id": id,
+            "error": {"code": -32000, "message": "unknown attachment"}
+        }));
+        assert_eq!(app.pending_attachments.len(), 1);
+        assert!(app.rows.iter().any(|row| row.text.contains("send failed: unknown attachment")));
+    }
+
+    #[test]
+    fn empty_submit_without_chips_is_blocked() {
+        let (mut app, _reader) = app_with_pair();
+        app.submit_input();
+        // No frame was written: no pending send is tracked.
+        assert!(app.pending_turn_sends.is_empty());
+    }
+
+    #[test]
+    fn attachments_clear_on_session_change() {
+        let (mut app, _reader) = app_with_pair();
+        app.pending_attachments.push(chip("att_1", "a.png"));
+        app.apply_attach(json!({"sessionId": "a-new-session"}));
+        assert!(app.pending_attachments.is_empty());
+        assert_eq!(app.session_id, "a-new-session");
+    }
+
+    #[test]
+    fn same_session_reattach_keeps_completed_chips_but_drops_uploads() {
+        let (mut app, _reader) = app_with_pair();
+        app.pending_attachments.push(chip("att_1", "a.png"));
+        app.attachment_uploads.insert(
+            999,
+            AttachmentUpload {
+                name: "b.png".into(),
+                size: 1,
+            },
+        );
+        app.apply_reattach(json!({"sessionId": "sess-img"}));
+        assert_eq!(app.pending_attachments.len(), 1);
+        assert!(app.attachment_uploads.is_empty());
     }
 }

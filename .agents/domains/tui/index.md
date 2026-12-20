@@ -52,6 +52,21 @@ still echoed immediately and is not docked. The bottom status line shows
 Failed turn sends restore the draft via `pending_turn_sends`. The slash-palette
 Tab completion arm and the approval/user-input modal key arms take precedence.
 
+## Image attachments (`/image`)
+
+`/image <path> [path...]` stages local images (PNG/JPEG/WebP/GIF, ≤20 MiB each,
+≤10 per message). The client reads and base64-encodes bytes (reusing
+`kitty_img::base64_encode`), calls `attachment.put`, and stores the returned
+`att_…` refs in `App.pending_attachments`; chips render in a tray above the
+composer (`ui.rs`). `/image clear` drops all staged images and `/image remove <n>`
+removes one. `submit_turn` sends `turn.submit { text, attachments:[{id}] }`
+(text may be empty for image-only messages) and clears only the acked ids; RPC
+failure keeps chips for retry. The daemon sniffs magic bytes and stores binary
+blobs; the JSONL event keeps metadata/locator only. Feature capability is
+`image-attachments`; older daemons return `unknown method attachment.put` and
+the TUI shows an upgrade hint. Logic is in `apps/tui-rs/src/attachments.rs`
+with unit tests; payload construction is pure/testable.
+
 ## Non-obvious rules
 
 - Single hardware cursor. Do not draw a custom block caret in the buffer and

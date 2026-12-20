@@ -8,6 +8,7 @@ use ratatui::prelude::*;
 use ratatui::widgets::{Block, Paragraph};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+use crate::attachments;
 use crate::model::{
     App, PendingInput, PendingKind, PlanStatus, PlanStep, Row, RowKind, Tone,
     TranscriptRenderCache, AGENT_PANEL_WINDOW, APPROVAL_CHOICES,
@@ -46,7 +47,15 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     } else {
         0
     };
-    let aux_height = plan_height.saturating_add(pending_height);
+    // Staged image attachment chips sit above the pending dock.
+    let attachment_height = if app.agent_history.is_none() {
+        attachment_dock_height(app, area.width)
+    } else {
+        0
+    };
+    let aux_height = plan_height
+        .saturating_add(attachment_height)
+        .saturating_add(pending_height);
     let composer_width = area.width.saturating_sub(COMPOSER_PAD_X * 2);
     let composer_content_height = u16::try_from(
         wrap_input(&app.input, app.cursor, usize::from(composer_width.max(1)))
@@ -142,9 +151,17 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         width: aux.width,
         height: plan_height,
     };
-    let dock_rect = Rect {
+    let attach_rect = Rect {
         x: aux.x,
         y: aux.y.saturating_add(plan_height),
+        width: aux.width,
+        height: attachment_height,
+    };
+    let dock_rect = Rect {
+        x: aux.x,
+        y: aux.y
+            .saturating_add(plan_height)
+            .saturating_add(attachment_height),
         width: aux.width,
         height: pending_height,
     };
@@ -152,6 +169,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         draw_plan(frame, app, plan_rect);
     }
     draw_presentation_badge(frame, app, aux);
+    draw_attachment_tray(frame, app, attach_rect);
     draw_pending_dock(frame, app, dock_rect);
     draw_composer(frame, app, chunks[4]);
     draw_model_status(frame, app, chunks[7]);
@@ -690,6 +708,65 @@ fn pending_dock_height(app: &App) -> u16 {
     u16::try_from(app.pending_inputs.len().min(PENDING_DOCK_MAX_ROWS) + 1).unwrap_or(1)
 }
 
+/// Maximum chip flow rows reserved above the composer before an overflow hint.
+const ATTACHMENT_DOCK_MAX_ROWS: usize = 3;
+
+/// Chips carry a one-cell leading indent and one-cell pill padding on each side.
+fn attachment_chip_tokens(app: &App) -> Vec<String> {
+    app.pending_attachments
+        .iter()
+        .map(|attachment| format!(" {} ", attachments::chip_label(attachment)))
+        .collect()
+}
+
+fn attachment_dock_height(app: &App, area_width: u16) -> u16 {
+    if app.pending_attachments.is_empty() {
+        return 0;
+    }
+    let width = usize::from(area_width.saturating_sub(2)).max(1);
+    let tokens = attachment_chip_tokens(app);
+    let rows = attachments::flow_chip_rows(&tokens, width, 1);
+    u16::try_from(rows.len().min(ATTACHMENT_DOCK_MAX_ROWS)).unwrap_or(1)
+}
+
+/// Renders staged image chips (`📎 name · size`) above the composer. Chips flow
+/// into at most three rows; overflow is summarized with a `+N more` hint.
+fn draw_attachment_tray(frame: &mut Frame, app: &App, area: Rect) {
+    if area.height == 0 || app.pending_attachments.is_empty() {
+        return;
+    }
+    let width = usize::from(area.width.saturating_sub(2)).max(1);
+    let tokens = attachment_chip_tokens(app);
+    let rows = attachments::flow_chip_rows(&tokens, width, 1);
+    let max_rows = usize::from(area.height).min(ATTACHMENT_DOCK_MAX_ROWS);
+    let visible_count = rows
+        .iter()
+        .take(max_rows)
+        .map(std::vec::Vec::len)
+        .sum::<usize>();
+    let hidden_count = app.pending_attachments.len().saturating_sub(visible_count);
+
+    let chip_style = Style::default()
+        .fg(Color::Rgb(186, 230, 253))
+        .bg(Color::Rgb(12, 74, 110));
+    let hint_style = Style::default().fg(Color::Rgb(148, 163, 184));
+    let mut lines = Vec::with_capacity(max_rows);
+    for (row_index, indices) in rows.iter().take(max_rows).enumerate() {
+        let mut spans = vec![Span::styled("  ", Style::default())];
+        for (position, index) in indices.iter().enumerate() {
+            if position > 0 {
+                spans.push(Span::styled(" ", Style::default()));
+            }
+            spans.push(Span::styled(tokens[*index].clone(), chip_style));
+        }
+        if row_index == max_rows.saturating_sub(1) && hidden_count > 0 {
+            spans.push(Span::styled(format!(" +{hidden_count} more"), hint_style));
+        }
+        lines.push(Line::from(spans));
+    }
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
 /// Backgroundless pending list above the composer: steers target the active
 /// turn (cyan) while queued messages wait for the next turn (teal). The reserved
 /// trailing row from [`pending_dock_height`] isolates it from the input slab.
@@ -727,7 +804,7 @@ fn draw_pending_dock(frame: &mut Frame, app: &App, area: Rect) {
             };
             let prefix = format!("  {icon} {tag}  ");
             let text_width = width.saturating_sub(prefix.chars().count()).max(1);
-            let text = truncate_to_width(&item.text, text_width);
+            let text = truncate_to_width(&item.display_text(), text_width);
             Line::from(vec![
                 Span::styled(format!("  {icon} "), icon_style),
                 Span::styled(tag, tag_style),
@@ -4025,12 +4102,14 @@ mod steer_dock_tests {
             text: "steer me".to_string(),
             kind: PendingKind::Steer,
             turn_id: Some("turn_abc123".to_string()),
+            image_names: Vec::new(),
         });
         app.pending_inputs.push(PendingInput {
             id: "i2".to_string(),
             text: "queue me".to_string(),
             kind: PendingKind::Queue,
             turn_id: None,
+            image_names: Vec::new(),
         });
         // Two item rows plus one trailing separator gap.
         assert_eq!(pending_dock_height(&app), 3);
@@ -4047,5 +4126,64 @@ mod steer_dock_tests {
         assert!(joined.contains("steer me"));
         assert!(joined.contains("queue me"));
         assert!(joined.contains("turn abc123"));
+    }
+}
+
+#[cfg(test)]
+mod attachment_chip_tests {
+    use super::*;
+    use crate::attachments::PendingAttachment;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+    use serde_json::json;
+
+    fn app_with_chips() -> App {
+        let (writer, _peer) = crate::transport::test_pair().expect("socket pair");
+        let mut app = App::new("/tmp".to_string(), writer, json!({}));
+        app.pending_attachments.push(PendingAttachment {
+            id: "att_1".to_string(),
+            name: "photo.png".to_string(),
+            media_type: "image/png".to_string(),
+            size: 128 * 1024,
+        });
+        app.pending_attachments.push(PendingAttachment {
+            id: "att_2".to_string(),
+            name: "vacation.webp".to_string(),
+            media_type: "image/webp".to_string(),
+            size: 2 * 1024 * 1024,
+        });
+        app
+    }
+
+    #[test]
+    fn chip_dock_height_reflects_rows_and_hides_without_chips() {
+        let app = app_with_chips();
+        // Width 100 fits both chips on one row.
+        assert_eq!(attachment_dock_height(&app, 100), 1);
+        let empty = App::new(
+            "/tmp".to_string(),
+            crate::transport::test_pair().unwrap().0,
+            json!({}),
+        );
+        assert_eq!(attachment_dock_height(&empty, 100), 0);
+    }
+
+    #[test]
+    fn chips_render_names_and_sizes_above_composer() {
+        let mut app = app_with_chips();
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).expect("terminal");
+        terminal.draw(|frame| draw(frame, &mut app)).expect("draw");
+        let joined: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(joined.contains("photo.png"));
+        assert!(joined.contains("128KB"));
+        assert!(joined.contains("vacation.webp"));
+        assert!(joined.contains("2.0MB"));
+        assert!(joined.contains("📎"));
     }
 }
