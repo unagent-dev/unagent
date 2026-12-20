@@ -1,5 +1,6 @@
 import type { CallId, JsonSchema, JsonValue, SessionId, TurnId } from './ids.ts';
-import type { ToolResult } from './messages.ts';
+import type { ImageMediaType } from './attachments.ts';
+import type { ToolImageRef, ToolResult } from './messages.ts';
 import type { MountHandle } from './mount.ts';
 import type { SpawnHandle } from './multiagent.ts';
 import type { AskHumanRequest, UserInputAnswer } from './user-input.ts';
@@ -15,6 +16,8 @@ export interface FsCapability {
   /** Resolves a path against the workspace; throws WorkspaceEscapeError when it leaves the workspace. */
   resolve(path: string): Promise<string>;
   readText(path: string): Promise<string>;
+  /** Reads raw bytes (e.g. an image). Optional so minimal workspaces need not provide binary reads. */
+  readBytes?(path: string): Promise<Uint8Array>;
   writeText(path: string, text: string): Promise<void>;
   /** Lists files (relative to the workspace root) whose path matches a glob pattern. */
   glob(pattern: string): Promise<string[]>;
@@ -69,6 +72,12 @@ export interface ExecContext {
   askHuman?(request: AskHumanRequest): Promise<UserInputAnswer | null>;
   fs: FsCapability;
   shell: ShellCapability;
+  /**
+   * Stores binary image bytes in the session blob store and returns a
+   * JSON-safe locator ref for a tool result. Provided by the kernel pipeline;
+   * tools use it to attach images without ever handling base64 themselves.
+   */
+  storeImage?(input: { mediaType: ImageMediaType; bytes: Uint8Array }): Promise<ToolImageRef>;
   /** Present only for tools declared by a multiagent@1 plugin. */
   spawn?: SpawnHandle;
   /** Present only for the kernel's plugin_* tools; acts on the calling agent. */

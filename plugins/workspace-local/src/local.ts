@@ -20,6 +20,11 @@ const localFs = (root: string): FsCapability => ({
   async readText(path) {
     return readFile(await resolveInside(root, path), 'utf8');
   },
+  async readBytes(path) {
+    // Same resolve/realpath boundary as readText; readFile returns a Buffer
+    // (a Uint8Array) containing the exact on-disk bytes.
+    return readFile(await resolveInside(root, path));
+  },
   async writeText(path, text) {
     const target = await resolveInside(root, path);
     await mkdir(dirname(target), { recursive: true });

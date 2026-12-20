@@ -1,4 +1,12 @@
-import type { JsonValue, ToolDefinition, ToolResult } from '@unagent/contracts';
+import {
+  imageMediaTypeFromExtension,
+  MAX_IMAGE_BYTES,
+  sniffImageMediaType,
+  type ExecContext,
+  type JsonValue,
+  type ToolDefinition,
+  type ToolResult,
+} from '@unagent/contracts';
 
 const ok = (output: JsonValue): ToolResult => ({ status: 'ok', output });
 const failed = (message: string): ToolResult => ({ status: 'error', code: 'failed', message });
@@ -16,7 +24,10 @@ const guarded = (run: ToolDefinition['execute']): ToolDefinition['execute'] => a
 
 export const readFileTool: ToolDefinition = {
   name: 'read_file',
-  description: 'Read a UTF-8 text file. Optional 1-based start line and line count.',
+  description: [
+    'Read a UTF-8 text file, or an image (PNG/JPEG/WebP/GIF) which is returned to you as a visual image block.',
+    'Optional 1-based start line and line count apply only to text files.',
+  ].join(' '),
   input: {
     type: 'object',
     properties: { path: { type: 'string' }, offset: { type: 'integer', minimum: 1 }, limit: { type: 'integer', minimum: 1 } },
@@ -25,13 +36,42 @@ export const readFileTool: ToolDefinition = {
   },
   annotations: { readOnly: true },
   execute: guarded(async (input, ctx) => {
-    const text = await ctx.fs.readText(field<string>(input, 'path'));
+    const path = field<string>(input, 'path');
+    // The extension is only a routing hint; bytes are sniffed to verify the real type.
+    if (imageMediaTypeFromExtension(path) !== null) return readImageFile(path, ctx);
+    const text = await ctx.fs.readText(path);
     const offset = field<number | undefined>(input, 'offset');
     const limit = field<number | undefined>(input, 'limit');
     if (offset === undefined && limit === undefined) return ok(text);
     const start = (offset ?? 1) - 1;
     return ok(text.split('\n').slice(start, limit === undefined ? undefined : start + limit).join('\n'));
   }),
+};
+
+/** Reads and validates an image, stores its bytes as a blob and returns a locator ref. */
+const readImageFile = async (path: string, ctx: ExecContext): Promise<ToolResult> => {
+  if (ctx.fs.readBytes === undefined) {
+    return failed(`read_file cannot read image "${path}": this workspace does not support binary file reads`);
+  }
+  // Resolve through the same workspace boundary as text reads before touching bytes.
+  const target = await ctx.fs.resolve(path);
+  const bytes = await ctx.fs.readBytes(target);
+  const mediaType = sniffImageMediaType(bytes);
+  if (mediaType === null) {
+    return failed(`read_file: "${path}" has an image extension but its bytes are not a supported image (PNG/JPEG/WebP/GIF)`);
+  }
+  if (bytes.length > MAX_IMAGE_BYTES) {
+    return failed(`read_file: image "${path}" is ${bytes.length} bytes, exceeding the ${MAX_IMAGE_BYTES} byte limit`);
+  }
+  if (ctx.storeImage === undefined) {
+    return failed(`read_file: cannot attach image "${path}": image storage is not available in this session`);
+  }
+  const image = await ctx.storeImage({ mediaType, bytes });
+  return {
+    status: 'ok',
+    output: `Read image "${path}" (${mediaType}, ${bytes.length} bytes); image attached.`,
+    images: [image],
+  };
 };
 
 export const writeFileTool: ToolDefinition = {

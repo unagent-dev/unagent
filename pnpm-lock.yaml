@@ -456,6 +456,9 @@ importers:
       '@unagent/kernel':
         specifier: workspace:*
         version: link:../../packages/kernel
+      '@unagent/plugin-workspace-local':
+        specifier: workspace:*
+        version: link:../workspace-local
       '@unagent/testkit':
         specifier: workspace:*
         version: link:../../packages/testkit

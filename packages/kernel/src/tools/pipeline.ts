@@ -217,6 +217,12 @@ export class ToolPipeline {
       }),
       fs: workspace.fs,
       shell,
+      storeImage: async ({ mediaType, bytes }) => {
+        // Content-addressed blob: the ref only carries locator/metadata and is
+        // persisted with the tool/result event; bytes never enter the log JSON.
+        const { locator, sha256 } = await log.putBlobBytes(bytes);
+        return { kind: 'image', mediaType, locator, sha256, size: bytes.length };
+      },
     };
     if (this.options.teamTools.has(tool.name)) ctx.spawn = this.options.spawnHandle(call.id, signal, call.args);
     if (this.options.mountTools.has(tool.name)) ctx.mounts = this.options.mounts.handle();
@@ -254,6 +260,8 @@ export class ToolPipeline {
       status: 'ok',
       output: result.output.slice(0, this.options.spillChars),
       truncated: { locator, totalChars: result.output.length },
+      // Image refs are independent of the text spill and must survive projection.
+      ...(result.images === undefined ? {} : { images: result.images }),
     };
   }
 }

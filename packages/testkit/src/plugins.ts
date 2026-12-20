@@ -38,7 +38,7 @@ export const nullWorkspace: Services['workspace'] = {
   contract: 'workspace@1',
   open: async (cwd): Promise<Workspace> => ({
     root: cwd,
-    fs: { resolve: unavailable, readText: unavailable, writeText: unavailable, glob: unavailable },
+    fs: { resolve: unavailable, readText: unavailable, readBytes: unavailable, writeText: unavailable, glob: unavailable },
     shell: { exec: unavailable },
   }),
 };

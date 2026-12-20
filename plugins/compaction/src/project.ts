@@ -63,10 +63,21 @@ export const summaryMessage = (summary: string): ChatMessage => ({
 export const capToolMessages = (messages: ChatMessage[], maxChars: number): ChatMessage[] => {
   if (maxChars <= 0) return messages;
   return messages.map((message) => {
-    if (message.role !== 'tool' || message.content.length <= maxChars) return message;
+    if (message.role !== 'tool') return message;
+    if (typeof message.content === 'string') {
+      if (message.content.length <= maxChars) return message;
+      const half = Math.floor(maxChars / 2);
+      const content = `${message.content.slice(0, half)}\n…[${message.content.length - maxChars} chars trimmed in projection; full output stays in the session log]…\n${message.content.slice(-half)}`;
+      return { ...message, content };
+    }
+    // Block results: cap the text block (head/tail) and keep image blocks intact.
+    const textIndex = message.content.findIndex((block) => block.type === 'text');
+    const textBlock = textIndex < 0 ? undefined : message.content[textIndex];
+    if (textBlock === undefined || textBlock.type !== 'text' || textBlock.text.length <= maxChars) return message;
     const half = Math.floor(maxChars / 2);
-    const content = `${message.content.slice(0, half)}\n…[${message.content.length - maxChars} chars trimmed in projection; full output stays in the session log]…\n${message.content.slice(-half)}`;
-    return { ...message, content };
+    const text = `${textBlock.text.slice(0, half)}\n…[${textBlock.text.length - maxChars} chars trimmed in projection; full output stays in the session log]…\n${textBlock.text.slice(-half)}`;
+    const blocks = message.content.map((block, index) => (index === textIndex ? { type: 'text' as const, text } : block));
+    return { ...message, content: blocks };
   });
 };
 

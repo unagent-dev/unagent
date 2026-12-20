@@ -1,6 +1,6 @@
 import type { SessionEvent } from './events.ts';
-import type { InputId } from './ids.ts';
-import type { ChatMessage, ToolResult } from './messages.ts';
+import type { CallId, InputId } from './ids.ts';
+import type { ChatMessage, ToolContentBlock, ToolResult } from './messages.ts';
 import type { ModelRequest } from './model.ts';
 import { inputToBlocks, type ImageAttachment, type UserContentBlock } from './attachments.ts';
 
@@ -13,11 +13,13 @@ import { inputToBlocks, type ImageAttachment, type UserContentBlock } from './at
  */
 export const estimateRequestTokens = (request: Pick<ModelRequest, 'system' | 'messages' | 'tools'>): number => {
   const messages = request.messages.map((message) => {
-    if (message.role !== 'user' || typeof message.content === 'string') return message;
+    if (typeof message.content === 'string') return message;
     return {
       ...message,
+      // Image blocks become a short marker: resolved base64 would dominate the
+      // count without representing text tokens (provider usage still drives pressure).
       content: message.content.map((block) =>
-        block.type === 'image' ? { type: 'image' as const, mediaType: block.mediaType } : block,
+        block.type === 'image' ? { type: 'text' as const, text: `[image ${block.mediaType}]` } : block,
       ),
     };
   });
@@ -50,6 +52,27 @@ export interface DeriveMessagesOptions {
   /** Wrap `turn/steered` inputs with the anchoring prefix. Defaults to true. */
   steerEnvelope?: boolean;
 }
+
+/**
+ * Projects one tool/result event onto a ChatMessage. Image-bearing results
+ * become a text block (the rendered result, truncation semantics included)
+ * followed by locator-only image blocks; plain results stay a string.
+ */
+const toolResultMessage = (callId: CallId, result: ToolResult): ChatMessage => {
+  if (result.status !== 'ok' || result.images === undefined || result.images.length === 0) {
+    return { role: 'tool', callId, content: renderToolResult(result) };
+  }
+  const blocks: ToolContentBlock[] = [
+    { type: 'text', text: renderToolResult(result) },
+    ...result.images.map((image) => ({
+      type: 'image' as const,
+      mediaType: image.mediaType,
+      locator: image.locator,
+      sha256: image.sha256,
+    })),
+  ];
+  return { role: 'tool', callId, content: blocks };
+};
 
 /**
  * Full history from the log: every user input, assistant message (with
@@ -113,7 +136,7 @@ export const deriveMessages = (
         });
         break;
       case 'tool/result':
-        messages.push({ role: 'tool', callId: event.callId, content: renderToolResult(event.result) });
+        messages.push(toolResultMessage(event.callId, event.result));
         break;
       default:
         // Other events are not model-visible.

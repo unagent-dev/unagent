@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import {
   HarnessError,
   MAX_IMAGE_BYTES,
+  sniffImageMediaType as sniffImageMediaTypeBytes,
   type AttachmentReader,
   type ImageAttachment,
   type ImageMediaType,
@@ -13,28 +14,8 @@ import { type EventLog, type Scope } from '@unagent/kernel';
 /** Generates the client-facing attachment reference id. */
 export const newAttachmentId = (): string => `att_${randomBytes(12).toString('hex')}`;
 
-const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-
-const matchesAt = (bytes: Uint8Array, offset: number, signature: readonly number[]): boolean =>
-  signature.every((byte, index) => bytes[offset + index] === byte);
-
-/** Sniffs the real image format from magic bytes; returns undefined when unsupported. */
-export const sniffImageMediaType = (bytes: Uint8Array): ImageMediaType | undefined => {
-  if (bytes.length >= 8 && matchesAt(bytes, 0, PNG_SIGNATURE)) return 'image/png';
-  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
-  if (bytes.length >= 6 && (matchesAt(bytes, 0, [0x47, 0x49, 0x46, 0x38, 0x37, 0x61]) || matchesAt(bytes, 0, [0x47, 0x49, 0x46, 0x38, 0x39, 0x61]))) {
-    return 'image/gif';
-  }
-  // RIFF????WEBP
-  if (
-    bytes.length >= 12
-    && matchesAt(bytes, 0, [0x52, 0x49, 0x46, 0x46])
-    && matchesAt(bytes, 8, [0x57, 0x45, 0x42, 0x50])
-  ) {
-    return 'image/webp';
-  }
-  return undefined;
-};
+/** Backwards-compatible wrapper: the canonical detector lives in @unagent/contracts. */
+export const sniffImageMediaType = (bytes: Uint8Array): ImageMediaType | undefined => sniffImageMediaTypeBytes(bytes) ?? undefined;
 
 const readU16LE = (bytes: Uint8Array, offset: number): number | undefined => {
   if (offset + 2 > bytes.length) return undefined;

@@ -1,6 +1,6 @@
 import type { CallId, JsonObject, JsonValue } from './ids.ts';
 import type { FinishReason } from './model.ts';
-import type { UserContentBlock } from './attachments.ts';
+import type { ImageMediaType, UserContentBlock } from './attachments.ts';
 
 export interface ToolCall {
   id: CallId;
@@ -73,16 +73,50 @@ export interface AssistantMessage {
 export const assistantNarration = (message: Pick<AssistantMessage, 'text' | 'reasoning'>): string =>
   message.text.trim() === '' ? (message.reasoning ?? '') : message.text;
 
+/**
+ * Metadata + blob locator for an image returned by a tool (e.g. image-aware
+ * `read_file`). Only this JSON-safe ref is persisted in the `tool/result`
+ * event; the bytes live in the session blob store and are inlined as base64
+ * only on the provider request.
+ */
+export interface ToolImageRef {
+  kind: 'image';
+  mediaType: ImageMediaType;
+  locator: string;
+  sha256: string;
+  size: number;
+}
+
+/**
+ * Content block of a `tool` message. The image block carries a locator in
+ * history; `data` (base64) is present only on the resolved provider request.
+ */
+export type ToolContentBlock =
+  | { type: 'text'; text: string }
+  | { type: 'image'; mediaType: ImageMediaType; locator: string; sha256: string; data?: string };
+
 /** Provider-neutral model history, always derived from the session log. */
 export type ChatMessage =
   | { role: 'user'; content: string | readonly UserContentBlock[] }
   | { role: 'assistant'; content: string; toolCalls: ToolCall[]; reasoning?: string; raw?: ProviderBlocks }
-  | { role: 'tool'; callId: CallId; content: string };
+  | { role: 'tool'; callId: CallId; content: string | readonly ToolContentBlock[] };
+
+/** Flattens tool content to plain text for compaction/previews; images degrade to markers. */
+export const toolContentToText = (content: string | readonly ToolContentBlock[]): string =>
+  typeof content === 'string'
+    ? content
+    : content.map((block) => (block.type === 'text' ? block.text : `[image ${block.mediaType}]`)).join('\n');
 
 export type ToolErrorCode = 'unknown_tool' | 'unknown_task' | 'invalid_input' | 'denied' | 'failed' | 'timeout' | 'interrupted';
 
 export type ToolResult =
-  | { status: 'ok'; output: JsonValue; truncated?: { locator: string; totalChars: number } }
+  | {
+      status: 'ok';
+      output: JsonValue;
+      truncated?: { locator: string; totalChars: number };
+      /** Images produced by the tool; persisted as metadata refs, never bytes. */
+      images?: readonly ToolImageRef[];
+    }
   | { status: 'error'; code: ToolErrorCode; message: string };
 
 /** Where the accepted structured value came from in a structured-output turn. */

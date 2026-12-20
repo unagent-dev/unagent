@@ -3,6 +3,7 @@ import { HarnessError, toolArgsAsObject, type ChatMessage, type JsonValue, type 
 
 type MessageParam = Anthropic.Beta.BetaMessageParam;
 type BlockParam = Anthropic.Beta.BetaContentBlockParam;
+type ToolResultBlockParam = Anthropic.Beta.BetaToolResultBlockParam;
 
 export const PROVIDER = 'anthropic';
 
@@ -38,7 +39,17 @@ export const toMessages = (history: readonly ChatMessage[]): MessageParam[] => {
   const out: MessageParam[] = [];
   for (const message of history) {
     if (message.role === 'tool') {
-      const result: BlockParam = { type: 'tool_result', tool_use_id: message.callId, content: message.content };
+      // String results stay strings; block results carry text plus image blocks.
+      const content: ToolResultBlockParam['content'] = typeof message.content === 'string'
+        ? message.content
+        : message.content.map((block) => {
+            if (block.type === 'text') return { type: 'text' as const, text: block.text };
+            if (typeof block.data !== 'string' || block.data === '') {
+              throw new HarnessError('contract_violation', `image block ${block.locator} has no resolved base64 data`);
+            }
+            return { type: 'image' as const, source: { type: 'base64' as const, media_type: block.mediaType, data: block.data } };
+          });
+      const result: ToolResultBlockParam = { type: 'tool_result', tool_use_id: message.callId, content };
       const last = out.at(-1);
       if (last?.role === 'user' && Array.isArray(last.content) && last.content.every((block) => block.type === 'tool_result')) last.content.push(result);
       else out.push({ role: 'user', content: [result] });

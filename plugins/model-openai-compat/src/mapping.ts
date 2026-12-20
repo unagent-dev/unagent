@@ -1,4 +1,4 @@
-import { HarnessError, toolArgumentsJson, type ChatMessage, type FinishReason, type JsonValue, type ModelRequest, type UserContentBlock } from '@unagent/contracts';
+import { HarnessError, toolArgumentsJson, type ChatMessage, type FinishReason, type JsonValue, type ModelRequest, type ToolContentBlock, type UserContentBlock } from '@unagent/contracts';
 import { renderResponseFormat, type StructuredOutputMode } from './structured-output.ts';
 
 /** Provider tag on raw blocks this plugin logs: DeepSeek's server tool steps of one reply. */
@@ -14,7 +14,7 @@ type WireMessage =
   | { role: 'system'; content: string }
   | { role: 'user'; content: string | WireContentPart[] }
   | { role: 'assistant'; content: string | null; tool_calls?: WireToolCall[]; reasoning_content?: string; server_tool_calls?: JsonValue }
-  | { role: 'tool'; tool_call_id: string; content: string };
+  | { role: 'tool'; tool_call_id: string; content: string | WireContentPart[] };
 
 interface WireToolCall {
   id: string;
@@ -22,7 +22,7 @@ interface WireToolCall {
   function: { name: string; arguments: string };
 }
 
-const mapUserContent = (content: string | readonly UserContentBlock[]): string | WireContentPart[] => {
+const mapBlockContent = (content: string | readonly UserContentBlock[] | readonly ToolContentBlock[]): string | WireContentPart[] => {
   if (typeof content === 'string') return content;
   return content.map((block): WireContentPart => {
     if (block.type === 'text') return { type: 'text', text: block.text };
@@ -34,8 +34,8 @@ const mapUserContent = (content: string | readonly UserContentBlock[]): string |
 };
 
 const toWire = (message: ChatMessage): WireMessage => {
-  if (message.role === 'user') return { role: 'user', content: mapUserContent(message.content) };
-  if (message.role === 'tool') return { role: 'tool', tool_call_id: message.callId, content: message.content };
+  if (message.role === 'user') return { role: 'user', content: mapBlockContent(message.content) };
+  if (message.role === 'tool') return { role: 'tool', tool_call_id: message.callId, content: mapBlockContent(message.content) };
   const toolCalls = message.toolCalls.map((call): WireToolCall => ({
     id: call.id,
     type: 'function',

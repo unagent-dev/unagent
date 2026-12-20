@@ -11,6 +11,58 @@ export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 /** Maximum number of images attached to a single user input. */
 export const MAX_IMAGES_PER_INPUT = 10;
 
+const matchesBytesAt = (bytes: Uint8Array, offset: number, signature: readonly number[]): boolean =>
+  signature.every((byte, index) => bytes[offset + index] === byte);
+
+/**
+ * Sniffs the real image format from magic bytes. Returns the media type for
+ * PNG/JPEG/GIF/WebP and `null` for anything else (including truncated
+ * headers). This is the single canonical detector shared by attachment
+ * uploads and image-aware `read_file`.
+ */
+export const sniffImageMediaType = (bytes: Uint8Array): ImageMediaType | null => {
+  if (bytes.length >= 8 && matchesBytesAt(bytes, 0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) {
+    return 'image/png';
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  if (
+    bytes.length >= 6
+    && (matchesBytesAt(bytes, 0, [0x47, 0x49, 0x46, 0x38, 0x37, 0x61])
+      || matchesBytesAt(bytes, 0, [0x47, 0x49, 0x46, 0x38, 0x39, 0x61]))
+  ) {
+    return 'image/gif';
+  }
+  // RIFF????WEBP
+  if (bytes.length >= 12 && matchesBytesAt(bytes, 0, [0x52, 0x49, 0x46, 0x46]) && matchesBytesAt(bytes, 8, [0x57, 0x45, 0x42, 0x50])) {
+    return 'image/webp';
+  }
+  return null;
+};
+
+/**
+ * Maps a file extension to a supported image media type. The extension is an
+ * untrusted hint only; callers must still sniff the bytes. Returns `null` for
+ * unknown extensions.
+ */
+export const imageMediaTypeFromExtension = (path: string): ImageMediaType | null => {
+  const base = path.split(/[\\/]/).at(-1) ?? path;
+  const dot = base.lastIndexOf('.');
+  if (dot < 0) return null;
+  switch (base.slice(dot + 1).toLowerCase()) {
+    case 'png':
+      return 'image/png';
+    case 'jpg':
+    case 'jpeg':
+      return 'image/jpeg';
+    case 'gif':
+      return 'image/gif';
+    case 'webp':
+      return 'image/webp';
+    default:
+      return null;
+  }
+};
+
 /**
  * Metadata for one uploaded image. The bytes live in the session's binary blob
  * store at {@link ImageAttachment.locator}; only this JSON-safe metadata is
