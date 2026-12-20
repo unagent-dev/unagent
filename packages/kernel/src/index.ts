@@ -7,6 +7,7 @@ export { upgradeLog, type Migration } from './log/format.ts';
 export { newCallId, newInputId, newRequestId, newUserInputRequestId, newSessionId, newTurnId } from './ids.ts';
 export { createKernel, type CatalogCapability, type CatalogModel, type CatalogPreset, type Kernel, type KernelOptions, type AgentCatalog, type SessionModelResolution } from './kernel.ts';
 export { SessionManager, type CreateSessionOptions } from './session/manager.ts';
+export { BackgroundTaskRegistry, type BackgroundTaskRecord } from './session/background-tasks.ts';
 export { createModelDirectory, latestModel, mergeModelEntries, type ModelEntrySpec } from './session/directory.ts';
 export { prepareCatalog, PreparedCatalog } from './session/catalog.ts';
 export type { Composition } from './session/catalog.ts';

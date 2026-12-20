@@ -49,7 +49,7 @@ Workspace naming: directory `plugins/<kebab-name>` → package `@unagent/plugin-
 | `plugins/context-default` | `context` provider built on `deriveMessages` from contracts; reference default context projection. |
 | `plugins/compaction` | Provides `context` and `contextCompactor`; `/compact` (`src/index.ts`), checkpoint/project event handling (`src/project.ts`), salvage and summary. |
 | `plugins/loop-default` | `agentLoop` service: turn loop, step/parallel-tool config. |
-| `plugins/multiagent-default` | `multiagent` service, subagent catalog and team/task tools (`src/agents.ts`, `src/team-tools.ts`). |
+| `plugins/multiagent-default` | `multiagent` service, subagent catalog, team/task/channel tools (`src/agents.ts`, `src/team-tools.ts`) and detached background-task tools (`src/background-tools.ts`; `subagent`/`start_agent` take `background: true`). |
 | `plugins/validator-ajv` | `validator` service, JSON-schema validation via `ajv`. |
 | `plugins/tools-fs` | File tools: `read_file`, `write_file`, `edit_file`, `list_dir`, `glob`, `grep` (`src/tools.ts`). |
 | `plugins/tools-shell` | `shell` plus background `shell_output` / `shell_kill`; timeout config. |

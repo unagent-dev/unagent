@@ -1,10 +1,7 @@
 import {
-  AGENT_LAUNCH_TOOL_NAMES,
   HarnessError,
   MAIN_AGENT,
-  MAX_AGENT_DEPTH,
   MAX_TEAM_AGENTS,
-  type AgentKind,
   type AgentRef,
   type AgentSpec,
   type CallId,
@@ -20,79 +17,17 @@ import {
 import type { Composition, PreparedCatalog } from './catalog.ts';
 import type { Session } from './session.ts';
 import { runTask } from './agent-task.ts';
+import { planChild, type ChildPlan } from './child-plan.ts';
+import { BackgroundTaskRegistry } from './background-tasks.ts';
+import { BackgroundTaskRunner, type BackgroundTreePort } from './background-runner.ts';
 import { Team } from './team.ts';
 
+export { planChild, type ChildPlan };
+
 const violation = (message: string): HarnessError => new HarnessError('contract_violation', message);
-const NAME = /^[a-z][a-z0-9-]{0,31}$/;
-const LAUNCH_TOOL_NAMES = new Set<string>(AGENT_LAUNCH_TOOL_NAMES);
-
-export interface ChildPlan {
-  task: string;
-  name: string;
-  tools: string[];
-  cwd: string;
-  depth: number;
-  kind: AgentKind;
-  /** Catalog entries the child runs with: its launcher's for a subagent, its own for an agent; null is the default profile. */
-  composition: Composition | null;
-}
-
-/**
- * Checks a start request against the launcher. `available` are the tools the
- * child may pick from: the launcher's for a subagent, the default profile's
- * plus the composition's for an agent. `taken` are names used in the team.
- */
-export const planChild = async (
-  parent: Session, spec: SubagentSpec, taken: ReadonlySet<string>, composition: Composition | null = null, available?: readonly string[], kind: AgentKind = 'subagent',
-  reserve: (name: string) => void = () => undefined,
-): Promise<ChildPlan> => {
-  const depth = parent.depth + 1;
-  if (depth > MAX_AGENT_DEPTH) throw violation(`agents may nest at most ${MAX_AGENT_DEPTH} levels deep`);
-  if (typeof spec.task !== 'string' || spec.task.trim() === '') throw violation('an agent needs a non-empty task');
-  const pool = available ?? parent.toolNames();
-  const inheritedTools = withWorkflowTools(parent, childTools(spec.tools, pool, kind), pool);
-  // A depth-cap leaf cannot launch another tier; omit the tools so the model,
-  // direct calls and scripts all see one consistent restricted registry.
-  const tools = depth === MAX_AGENT_DEPTH ? inheritedTools.filter((name) => !LAUNCH_TOOL_NAMES.has(name)) : inheritedTools;
-  const name = childName(spec.name, taken);
-  // Reserved before the first await, so agents started in parallel never pick the same name.
-  reserve(name);
-  // The parent's workspace rejects paths outside it, so a child can never leave the parent's directory.
-  const cwd = await parent.resolvePath(spec.cwd ?? '.');
-  return { task: spec.task, name, tools, cwd, depth, kind, composition };
-};
-
-/**
- * In workflow mode a child must be able to orchestrate too, so run_script is
- * added to the tools it was given when the launcher may hand it out. It only
- * runs the child's own tools, so this never widens what the child can do.
- */
-const withWorkflowTools = (parent: Session, tools: string[], available: readonly string[]): string[] =>
-  parent.workflowMode?.() === true && available.includes('run_script') && !tools.includes('run_script') ? [...tools, 'run_script'] : tools;
 
 /** The mode a launcher's task carries: workflow while the launcher's own turn is one. */
 const modeOf = (parent: Session): InputMode | undefined => (parent.workflowMode?.() === true ? 'workflow' : undefined);
-
-const childName = (requested: string | undefined, taken: ReadonlySet<string>): string => {
-  let name = requested;
-  if (name === undefined) for (let n = 1; name === undefined || taken.has(name); n += 1) name = `agent-${n}`;
-  if (!NAME.test(name) || name === MAIN_AGENT) throw violation(`agent name "${name}" must be lowercase letters, digits and dashes, and not "${MAIN_AGENT}"`);
-  if (taken.has(name)) throw violation(`the name "${name}" is already used in this team; names are never reused, pick another`);
-  return name;
-};
-
-/** Requested tools, or all available ones; each must be one of `available`. */
-const childTools = (requested: unknown, available: readonly string[], kind: AgentKind): string[] => {
-  const tools = requested ?? available;
-  if (!Array.isArray(tools) || tools.some((tool) => typeof tool !== 'string')) throw violation('agent tools must be a list of tool names');
-  const extra = (tools as string[]).filter((tool) => !available.includes(tool));
-  if (extra.length > 0) {
-    throw violation(kind === 'subagent'
-      ? `a subagent cannot use tools that neither its parent nor its profile has: ${extra.join(', ')}`
-      : `this agent's profile does not give these tools: ${extra.join(', ')}`);
-  }
-  return [...new Set(tools as string[])];
-};
 
 export type TreeChange = { type: 'opened' | 'closed'; ref: AgentRef };
 
@@ -111,6 +46,8 @@ export interface TreeDeps {
   compositionOf(id: SessionId): Composition | null;
   /** Tools of the default profile, the base of every composed agent. */
   baseTools(): string[];
+  /** Clock for background-task timestamps. */
+  now?: () => number;
 }
 
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
@@ -131,9 +68,24 @@ export class AgentTree {
   /** Sessions whose close is under way; the node stays registered until its 'closed' change is out. */
   private readonly closing = new Set<SessionId>();
   private readonly deps: TreeDeps;
+  /** Process-local detached-task registry, same lifetime as this tree/manager. */
+  readonly backgroundTasks: BackgroundTaskRegistry;
+  private readonly backgroundRunner: BackgroundTaskRunner;
 
   constructor(deps: TreeDeps) {
     this.deps = deps;
+    this.backgroundTasks = new BackgroundTaskRegistry(deps.now);
+    const port: BackgroundTreePort = {
+      reserveTeamSlot: (parent) => this.reserveSlot(parent),
+      usedTeamNames: (root) => this.usedNames(root),
+      baseTools: () => this.deps.baseTools(),
+      compositionOf: (id) => this.deps.compositionOf(id),
+      launchBackground: (parent, callId, plan, signal, registered) => this.launchRun(parent, callId, plan, signal, registered),
+      closeChild: (id, by, reason) => this.close(id, by, reason),
+      sessionOf: (id) => this.session(id),
+      isClosing: (id) => this.closing.has(id),
+    };
+    this.backgroundRunner = new BackgroundTaskRunner(this.backgroundTasks, port);
   }
 
   register(session: Session, ref: AgentRef | null): void {
@@ -191,6 +143,11 @@ export class AgentTree {
       list: () => this.list(parent.id),
       get: (nameOrId) => this.child(parent.id, nameOrId, signal),
       catalog: () => parent.catalog.view,
+      spawnBackground: (spec) => this.backgroundRunner.start(parent, callId, spec, args, 'subagent'),
+      startBackground: (spec) => this.backgroundRunner.start(parent, callId, spec, args, 'agent'),
+      backgroundTasks: () => this.backgroundTasks.listFor(parent.id).map((record) => this.backgroundTasks.view(record)),
+      backgroundTaskOutput: (id) => this.backgroundTasks.outputForParent(id, parent.id),
+      killBackgroundTask: (id, reason) => this.backgroundRunner.kill(parent, id, reason),
       team: undefined as never,
     };
     // Built on first use: most calls never touch the board.
@@ -326,14 +283,22 @@ export class AgentTree {
   }
 
   private async launch(parent: Session, callId: CallId, plan: ChildPlan, signal: AbortSignal, registered: () => void): Promise<ChildSession> {
+    const { child, first } = await this.launchRun(parent, callId, plan, signal, registered);
+    const handle = this.wrap(child, signal, parent);
+    return { ...handle, result: () => first };
+  }
+
+  /** Opens the child and starts its first task; the caller owns the returned promise and signal. */
+  private async launchRun(
+    parent: Session, callId: CallId, plan: ChildPlan, signal: AbortSignal, registered: () => void,
+  ): Promise<{ child: Session; first: Promise<string> }> {
     const child = await this.deps.openChild(parent, callId, plan);
     // Registered now: it counts as open, so its slot is no longer a reservation.
     registered();
-    const handle = this.wrap(child, signal, parent);
     // A task from a launcher in a workflow turn runs as a workflow too.
     const first = runTask(child, plan.task, signal, modeOf(parent));
     first.catch(() => undefined);
-    return { ...handle, result: () => first };
+    return { child, first };
   }
 
   private list(parentId: SessionId): ChildInfo[] {

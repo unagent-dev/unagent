@@ -2,7 +2,7 @@ import { MAX_AGENT_DEPTH } from '@unagent/contracts';
 import type { AgentCatalogView, AgentProfileSpec, JsonSchema, ToolDefinition } from '@unagent/contracts';
 import { NAME, TEXT, object, ok, withSpawn } from './shared.ts';
 
-const COMMON = { task: TEXT, name: NAME, tools: { type: 'array', items: { type: 'string' } }, cwd: { type: 'string' } } as Record<string, JsonSchema>;
+const COMMON = { task: TEXT, name: NAME, tools: { type: 'array', items: { type: 'string' } }, cwd: { type: 'string' }, background: { type: 'boolean', description: 'Start the agent detached and return immediately with a taskId; its answer is delivered as a peer message when it finishes.' } } as Record<string, JsonSchema>;
 
 const names = (items: readonly { name: string }[]): string[] => items.map((item) => item.name);
 const choice = (values: string[]): JsonSchema => (values.length === 0 ? { type: 'string' } : { type: 'string', enum: values });
@@ -22,19 +22,31 @@ const startArgs = (input: unknown): { task: string; name?: string; tools?: strin
   return { task, ...(name === undefined ? {} : { name }), ...(tools === undefined ? {} : { tools }), ...(cwd === undefined ? {} : { cwd }) };
 };
 
+const isBackground = (input: unknown): boolean => (input as { background?: unknown } | null)?.background === true;
+
+/** The immediate receipt for a detached task; the completion arrives as a peer message. */
+const backgroundReceipt = (info: { id: string; name: string }): Record<string, unknown> => ({
+  status: 'running', taskId: info.id, agent: info.name, name: info.name,
+});
+
 /** A copy of the caller: same model, capabilities and role; it can only use fewer tools. */
 export const subagentTool: ToolDefinition = {
   name: 'subagent',
   description:
     'Hand a self-contained part of your own work to a subagent: a copy of you with the same model and tools (you may give it fewer) and a fresh context. '
     + 'Use it to work in parallel or to keep long reading out of your context. Give it everything it needs in `task`; it cannot see this conversation. '
-    + 'Waits for its answer. It stays open after answering so you can call agent_send. Do not leave finished agents idle: once its answer is integrated and no follow-up is needed, call agent_close immediately. Before your final answer, call agent_list and close every agent you started unless the user asked to keep it open. '
+    + 'Waits for its answer by default. Set `background: true` to start it and return immediately with a `taskId`; keep working while it runs, and its answer is delivered to you as a peer message when it finishes (use background_tasks, background_task_output and background_task_kill to inspect or stop it). '
+    + 'A foreground agent stays open after answering so you can call agent_send. Do not leave finished agents idle: once its answer is integrated and no follow-up is needed, call agent_close immediately. Before your final answer, call agent_list and close every agent you started unless the user asked to keep it open. '
     + nestingNote,
   input: object(COMMON, ['task']),
   // Starting a copy changes nothing outside the session; each of its tool calls is approved on its own.
   annotations: { readOnly: true },
   execute: (input, ctx) =>
     withSpawn(ctx, async (spawn) => {
+      if (isBackground(input)) {
+        const info = await spawn.spawnBackground(startArgs(input));
+        return ok(backgroundReceipt(info));
+      }
       const child = await spawn.spawn(startArgs(input));
       const answer = await child.result();
       return ok({ agent: child.name, answer, ...openAgentReminder(child.name) });
@@ -65,8 +77,8 @@ export const createStartAgentTool = (catalog: AgentCatalogView): ToolDefinition 
   name: 'start_agent',
   description:
     'Start a collaborating agent suited to a kind of work you are not the best at: pick a model and capabilities from the catalog and give it a role. '
-    + 'Use a subagent instead when a copy of you would do. Unless a preset needs no approval, the user is asked first. Waits for its answer; it stays open '
-    + 'It remains open after answering so you can call agent_send. Close finished collaborators promptly with agent_close; before your final answer, call agent_list and close every agent you started unless the user asked to keep it open. '
+    + 'Use a subagent instead when a copy of you would do. Unless a preset needs no approval, the user is asked first. Waits for its answer by default; set `background: true` to return immediately with a `taskId` and receive its answer as a peer message on completion '
+    + '(inspect or stop it with background_tasks/background_task_output/background_task_kill). It remains open after answering so you can call agent_send. Close finished collaborators promptly with agent_close; before your final answer, call agent_list and close every agent you started unless the user asked to keep it open. '
     + `To work with other agents, it can use the task board and channels. ${nestingNote}\nCatalog:\n${summary(catalog)}`,
   input: object({ ...COMMON, profile: profileSchema(catalog) }, ['task', 'profile']),
   // Starting it changes nothing outside the session. The kernel raises the risk when the profile widens capabilities,
@@ -75,6 +87,10 @@ export const createStartAgentTool = (catalog: AgentCatalogView): ToolDefinition 
   execute: (input, ctx) =>
     withSpawn(ctx, async (spawn) => {
       const { profile } = input as unknown as { profile: AgentProfileSpec };
+      if (isBackground(input)) {
+        const info = await spawn.startBackground({ ...startArgs(input), profile });
+        return ok(backgroundReceipt(info));
+      }
       const child = await spawn.start({ ...startArgs(input), profile });
       const answer = await child.result();
       return ok({ agent: child.name, answer, ...openAgentReminder(child.name) });

@@ -18,6 +18,8 @@ export type HarnessErrorCode =
   | 'model_unknown'
   /** A plugin used a kernel handle against its contract, e.g. ran a tool call twice. */
   | 'contract_violation'
+  /** A background-task id did not belong to the calling session or was never registered. */
+  | 'background_task_not_found'
   /** A handle was used after its turn or command ended. */
   | 'handle_revoked';
 

@@ -1,4 +1,4 @@
-import type { Approver, ToolDefinition } from '@unagent/contracts';
+import type { ApprovalResponse, Approver, ToolDefinition } from '@unagent/contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { requestApproval } from '../src/tools/approval.ts';
 import type { EventLog } from '../src/log/event-log.ts';
@@ -16,9 +16,9 @@ const run = (timeoutMs: number, approver: Approver) =>
 
 describe('approval timeout (Claude Code parity)', () => {
   it('does not expire when timeoutMs is 0 and honors the answer', async () => {
-    let respond: ((r: unknown) => void) | undefined;
+    let respond: ((r: ApprovalResponse) => void) | undefined;
     const approver: Approver = {
-      request: vi.fn((_req, sig) => new Promise((resolve) => { respond = resolve; void sig; })),
+      request: vi.fn((_req, sig) => new Promise<ApprovalResponse>((resolve) => { respond = resolve; void sig; })),
     };
     const pending = run(0, approver);
     await new Promise((r) => setTimeout(r, 20));
@@ -31,7 +31,7 @@ describe('approval timeout (Claude Code parity)', () => {
   });
 
   it('auto-denies as expired after a positive timeout', async () => {
-    const approver: Approver = { request: vi.fn(() => new Promise(() => undefined)) };
+    const approver: Approver = { request: vi.fn(() => new Promise<ApprovalResponse>(() => undefined)) };
     const outcome = await run(10, approver);
     expect(outcome).toMatchObject({ decision: 'expired', by: 'kernel:timeout' });
   });

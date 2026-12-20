@@ -1,7 +1,15 @@
-import type { ExecContext, JsonSchema, JsonValue, SpawnHandle, ToolResult } from '@unagent/contracts';
+import { HarnessError, type ExecContext, type JsonSchema, type JsonValue, type SpawnHandle, type ToolResult } from '@unagent/contracts';
 
 const failed = (message: string): ToolResult => ({ status: 'error', code: 'failed', message });
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+/** Maps a SpawnHandle throw to a ToolResult; background-task ids use the dedicated `unknown_task` code. */
+const spawnError = (error: unknown): ToolResult => {
+  if (error instanceof HarnessError && error.code === 'background_task_not_found') {
+    return { status: 'error', code: 'unknown_task', message: error.message };
+  }
+  return failed(errorText(error));
+};
 
 /** Runs `body` with the SpawnHandle, turning thrown errors into tool errors the model can read. */
 export const withSpawn = async (ctx: ExecContext, body: (spawn: SpawnHandle) => Promise<ToolResult>): Promise<ToolResult> => {
@@ -9,7 +17,7 @@ export const withSpawn = async (ctx: ExecContext, body: (spawn: SpawnHandle) => 
   try {
     return await body(ctx.spawn);
   } catch (error) {
-    return failed(errorText(error));
+    return spawnError(error);
   }
 };
 

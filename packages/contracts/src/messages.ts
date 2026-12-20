@@ -79,7 +79,7 @@ export type ChatMessage =
   | { role: 'assistant'; content: string; toolCalls: ToolCall[]; reasoning?: string; raw?: ProviderBlocks }
   | { role: 'tool'; callId: CallId; content: string };
 
-export type ToolErrorCode = 'unknown_tool' | 'invalid_input' | 'denied' | 'failed' | 'timeout' | 'interrupted';
+export type ToolErrorCode = 'unknown_tool' | 'unknown_task' | 'invalid_input' | 'denied' | 'failed' | 'timeout' | 'interrupted';
 
 export type ToolResult =
   | { status: 'ok'; output: JsonValue; truncated?: { locator: string; totalChars: number } }

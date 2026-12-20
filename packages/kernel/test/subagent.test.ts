@@ -58,7 +58,7 @@ describe('multiagent@1', () => {
     // The child saw only its own task and only the tools it was given.
     expect(model.requests[1]?.messages).toEqual([{ role: 'user', content: 'count files' }]);
     expect(model.requests[1]?.tools.map((tool) => tool.name)).toEqual(['echo']);
-    expect(model.requests[0]?.tools.map((tool) => tool.name).sort()).toEqual(['agent_close', 'agent_list', 'agent_send', 'channel_close', 'channel_list', 'channel_open', 'channel_post', 'channel_read', 'echo', 'subagent', 'task_add', 'task_list', 'task_update', 'team']);
+    expect(model.requests[0]?.tools.map((tool) => tool.name).sort()).toEqual(['agent_close', 'agent_list', 'agent_send', 'background_task_kill', 'background_task_output', 'background_tasks', 'channel_close', 'channel_list', 'channel_open', 'channel_post', 'channel_read', 'echo', 'subagent', 'task_add', 'task_list', 'task_update', 'team']);
   });
 
   it('refuses tools the parent cannot use and directories outside the parent', async () => {

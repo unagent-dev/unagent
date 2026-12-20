@@ -10,6 +10,8 @@ export const MAX_AGENT_DEPTH = 3;
 export const AGENT_LAUNCH_TOOL_NAMES = ['subagent', 'start_agent'] as const;
 /** Agents one team (a top-level session and every agent below it) may have open at once. */
 export const MAX_TEAM_AGENTS = 8;
+/** Background tasks one session may have running at once; finished records stay readable until the process ends. */
+export const MAX_BACKGROUND_TASKS_PER_SESSION = 8;
 /** Messages a channel takes before it pauses and escalates to its opener. */
 export const CHANNEL_MESSAGE_LIMIT = 40;
 /** A channel whose last this-many messages alternate between two agents without a decision pauses and escalates. */
@@ -96,6 +98,38 @@ export interface ChildInfo {
   /** Model and added capabilities, e.g. "claude-opus-5-5 +web"; absent when it runs on the default profile. */
   label?: string;
   state: 'idle' | 'running';
+}
+
+/** Lifecycle of a detached background task; `killed` is terminal and set by kill or shutdown cleanup. */
+export type BackgroundTaskStatus = 'running' | 'completed' | 'failed' | 'killed';
+export const BACKGROUND_TASK_STATUSES: readonly BackgroundTaskStatus[] = ['running', 'completed', 'failed', 'killed'];
+
+/** The registry view of one background task; safe to return to the model and to persist later. */
+export interface BackgroundTaskInfo {
+  /** Process-local id, e.g. `bg-1`; not durable across a daemon restart. */
+  id: string;
+  /** The child agent's team name. */
+  name: string;
+  parentSessionId: SessionId;
+  childSessionId: SessionId;
+  status: BackgroundTaskStatus;
+  startedAt: number;
+  finishedAt: number | null;
+  /** True once a final answer or error is stored and `backgroundTaskOutput` can read it. */
+  hasResult: boolean;
+}
+
+/** The final output of a background task; only the terminal fields are present for each status. */
+export interface BackgroundTaskOutput {
+  id: string;
+  name: string;
+  status: BackgroundTaskStatus;
+  startedAt: number;
+  finishedAt: number | null;
+  /** The child's final answer for `completed`. */
+  answer?: string;
+  /** Failure or kill reason for `failed`/`killed`. */
+  error?: string;
 }
 
 export type TaskStatus = 'open' | 'in_progress' | 'blocked' | 'done';
@@ -213,6 +247,21 @@ export interface SpawnHandle {
   /** An open child of this session by name or session id; throws when there is none. */
   get(nameOrId: string): ChildSession;
   catalog(): AgentCatalogView;
+  /**
+   * Starts a detached subagent: the first task runs in the background and the
+   * call resolves with the task registry entry immediately. On completion the
+   * kernel delivers the answer (or error) back to this session as a `peer`
+   * input. The child is still a normal open team agent.
+   */
+  spawnBackground(spec: SubagentSpec): Promise<BackgroundTaskInfo>;
+  /** Detached variant of {@link start}; the profile must match the approved call input. */
+  startBackground(spec: AgentSpec): Promise<BackgroundTaskInfo>;
+  /** Background tasks registered for this session, oldest first. */
+  backgroundTasks(): BackgroundTaskInfo[];
+  /** Final answer/error of one of this session's background tasks; returns `running` while active. */
+  backgroundTaskOutput(id: string): BackgroundTaskOutput;
+  /** Stops a running task (aborts its turn and closes its child) or cleans up a finished one; idempotent. */
+  killBackgroundTask(id: string, reason?: string): Promise<BackgroundTaskInfo>;
   readonly team: TeamHandle;
 }
 

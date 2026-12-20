@@ -101,6 +101,7 @@ export class SessionManager {
       openChild: (parent, callId, plan) => this.openChild(parent, callId, plan),
       catalog,
       compositionOf: (id) => this.compositions.get(id) ?? null,
+      now: this.now,
       baseTools: () => {
         const names = this.profile.get('tools').list().map((tool) => tool.name);
         // MCP tools are synced into each session's private layer from the shared
