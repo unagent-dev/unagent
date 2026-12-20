@@ -1,4 +1,4 @@
-import { toolArgumentsJson, type ChatMessage, type FinishReason, type JsonValue, type ModelRequest } from '@unagent/contracts';
+import { HarnessError, toolArgumentsJson, type ChatMessage, type FinishReason, type JsonValue, type ModelRequest, type UserContentBlock } from '@unagent/contracts';
 import { renderResponseFormat, type StructuredOutputMode } from './structured-output.ts';
 
 /** Provider tag on raw blocks this plugin logs: DeepSeek's server tool steps of one reply. */
@@ -6,8 +6,13 @@ export const DEEPSEEK_SERVER_TOOLS = 'deepseek-server-tools';
 /** The kernel-facing name of DeepSeek's server web tools (deepseek_web_search plus deepseek_read_url). */
 export const WEB_SEARCH = 'web_search';
 
+type WireTextPart = { type: 'text'; text: string };
+type WireImagePart = { type: 'image_url'; image_url: { url: string } };
+type WireContentPart = WireTextPart | WireImagePart;
+
 type WireMessage =
-  | { role: 'system' | 'user'; content: string }
+  | { role: 'system'; content: string }
+  | { role: 'user'; content: string | WireContentPart[] }
   | { role: 'assistant'; content: string | null; tool_calls?: WireToolCall[]; reasoning_content?: string; server_tool_calls?: JsonValue }
   | { role: 'tool'; tool_call_id: string; content: string };
 
@@ -17,8 +22,19 @@ interface WireToolCall {
   function: { name: string; arguments: string };
 }
 
+const mapUserContent = (content: string | readonly UserContentBlock[]): string | WireContentPart[] => {
+  if (typeof content === 'string') return content;
+  return content.map((block): WireContentPart => {
+    if (block.type === 'text') return { type: 'text', text: block.text };
+    if (typeof block.data !== 'string' || block.data === '') {
+      throw new HarnessError('contract_violation', `image block ${block.locator} has no resolved base64 data`);
+    }
+    return { type: 'image_url', image_url: { url: `data:${block.mediaType};base64,${block.data}` } };
+  });
+};
+
 const toWire = (message: ChatMessage): WireMessage => {
-  if (message.role === 'user') return { role: 'user', content: message.content };
+  if (message.role === 'user') return { role: 'user', content: mapUserContent(message.content) };
   if (message.role === 'tool') return { role: 'tool', tool_call_id: message.callId, content: message.content };
   const toolCalls = message.toolCalls.map((call): WireToolCall => ({
     id: call.id,

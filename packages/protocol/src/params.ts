@@ -1,44 +1,15 @@
 import { isAbsolute } from 'node:path';
-import { asRequestId, asSessionId, type JsonSchema, type McpServerConfig, type RequestId, type SessionApprovalMode, type SessionHostApproval, type SessionHostModel, type SessionHostOptions, type SessionId, type SessionMcpServer, type SessionSystemPrompt, type UserInputAnswer, type UserInputDecision } from '@unagent/contracts';
+import { type McpServerConfig, type SessionApprovalMode, type SessionHostApproval, type SessionHostModel, type SessionHostOptions, type SessionMcpServer, type SessionSystemPrompt, type UserInputAnswer, type UserInputDecision } from '@unagent/contracts';
 import { RpcError } from './errors.ts';
 import { readOutputSchema } from './output-schema.ts';
+import { readEnum, readString } from './readers.ts';
+
+export { paramsObject, readEnum, readInteger, readRequestId, readSessionId, readString } from './readers.ts';
+export { readSteerParams, readTurnSubmitParams } from './turn-params.ts';
 
 const MCP_SERVER_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 const APPROVAL_MODES: readonly SessionApprovalMode[] = ['ask', 'read-only', 'allow-all'];
 const MAX_HOST_TOOL_NAMES = 200;
-
-/** Wire-boundary readers: validate types, ignore unknown fields. */
-export const paramsObject = (params: unknown): Record<string, unknown> => {
-  if (typeof params !== 'object' || params === null || Array.isArray(params)) {
-    throw new RpcError('invalid_params', 'params must be an object');
-  }
-  return params as Record<string, unknown>;
-};
-
-export const readString = (params: Record<string, unknown>, key: string): string => {
-  const value = params[key];
-  if (typeof value !== 'string' || value === '') throw new RpcError('invalid_params', `"${key}" must be a non-empty string`);
-  return value;
-};
-
-export const readInteger = (params: Record<string, unknown>, key: string, fallback?: number): number => {
-  const value = params[key] ?? fallback;
-  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
-    throw new RpcError('invalid_params', `"${key}" must be a non-negative integer`);
-  }
-  return value;
-};
-
-export const readEnum = <T extends string>(params: Record<string, unknown>, key: string, allowed: readonly T[]): T => {
-  const value = params[key];
-  if (typeof value !== 'string' || !(allowed as readonly string[]).includes(value)) {
-    throw new RpcError('invalid_params', `"${key}" must be one of ${allowed.join(', ')}`);
-  }
-  return value as T;
-};
-
-export const readSessionId = (params: Record<string, unknown>): SessionId => asSessionId(readString(params, 'sessionId'));
-export const readRequestId = (params: Record<string, unknown>): RequestId => asRequestId(readString(params, 'requestId'));
 
 const answerFrom = (value: unknown): UserInputAnswer => {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -197,51 +168,6 @@ const readSkillDirs = (value: unknown): string[] => {
     out.push(entry);
   }
   return out;
-};
-
-/** Validates the optional durable client idempotency key shared by submit/steer. */
-const readClientMessageId = (params: Record<string, unknown>): string | undefined => {
-  if (params.clientMessageId === undefined) return undefined;
-  if (typeof params.clientMessageId !== 'string' || params.clientMessageId === '' || params.clientMessageId.length > 128) {
-    throw new RpcError('invalid_params', '"clientMessageId" must be a non-empty string of at most 128 characters');
-  }
-  if (!/^[A-Za-z0-9._:-]+$/.test(params.clientMessageId)) {
-    throw new RpcError('invalid_params', '"clientMessageId" may only contain letters, digits and . _ : -');
-  }
-  return params.clientMessageId;
-};
-
-/** Validates `turn.submit` params, including the optional delivery mode. */
-export const readTurnSubmitParams = (
-  params: Record<string, unknown>,
-): {
-  sessionId: SessionId;
-  text: string;
-  delivery: 'steer' | 'followUp';
-  clientMessageId?: string;
-  outputSchema?: JsonSchema;
-} => {
-  const sessionId = readSessionId(params);
-  const text = readString(params, 'text');
-  let delivery: 'steer' | 'followUp' = 'followUp';
-  if (params.delivery !== undefined) {
-    if (params.delivery !== 'steer' && params.delivery !== 'followUp') {
-      throw new RpcError('invalid_params', '"delivery" must be "steer" or "followUp"');
-    }
-    delivery = params.delivery;
-  }
-  const clientMessageId = readClientMessageId(params);
-  return { sessionId, text, delivery, ...(clientMessageId === undefined ? {} : { clientMessageId }), ...(params.outputSchema === undefined ? {} : { outputSchema: readOutputSchema(params.outputSchema) }) };
-};
-
-/** Validates `turn.steer` params: text plus an optional durable client idempotency key. */
-export const readSteerParams = (
-  params: Record<string, unknown>,
-): { sessionId: SessionId; text: string; clientMessageId?: string } => {
-  const sessionId = readSessionId(params);
-  const text = readString(params, 'text');
-  const clientMessageId = readClientMessageId(params);
-  return { sessionId, text, ...(clientMessageId === undefined ? {} : { clientMessageId }) };
 };
 
 const readToolNameList = (value: unknown, label: string): string[] => {

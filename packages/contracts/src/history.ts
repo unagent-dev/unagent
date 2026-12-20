@@ -2,13 +2,27 @@ import type { SessionEvent } from './events.ts';
 import type { InputId } from './ids.ts';
 import type { ChatMessage, ToolResult } from './messages.ts';
 import type { ModelRequest } from './model.ts';
+import { inputToBlocks, type ImageAttachment, type UserContentBlock } from './attachments.ts';
 
 /**
  * Rough size check (4 chars per token); the guard only needs the order of
  * magnitude. Shared by the kernel guard and compaction progress reporting.
+ * Resolved image `data` is base64 and would dominate the count without
+ * representing text tokens, so image bytes are excluded (provider-reported
+ * usage after the call still drives pressure).
  */
-export const estimateRequestTokens = (request: Pick<ModelRequest, 'system' | 'messages' | 'tools'>): number =>
-  Math.ceil(JSON.stringify(request).length / 4);
+export const estimateRequestTokens = (request: Pick<ModelRequest, 'system' | 'messages' | 'tools'>): number => {
+  const messages = request.messages.map((message) => {
+    if (message.role !== 'user' || typeof message.content === 'string') return message;
+    return {
+      ...message,
+      content: message.content.map((block) =>
+        block.type === 'image' ? { type: 'image' as const, mediaType: block.mediaType } : block,
+      ),
+    };
+  });
+  return Math.ceil(JSON.stringify({ system: request.system, messages, tools: request.tools }).length / 4);
+};
 
 /**
  * Renders one logged tool result the way model history carries it.
@@ -47,21 +61,35 @@ export const deriveMessages = (
   options: DeriveMessagesOptions = {},
 ): ChatMessage[] => {
   const steerEnvelope = options.steerEnvelope !== false;
-  const inputs = new Map<InputId, string>();
+  interface InputRecord {
+    text: string;
+    attachments?: readonly ImageAttachment[];
+  }
+  const inputs = new Map<InputId, InputRecord>();
   const messages: ChatMessage[] = [];
   // Calls a run_script made stay in the log but out of history; only the script's own result is model-visible.
   const scriptCalls = new Set(events.flatMap((event) => (event.type === 'tool/requested' && event.parent !== undefined ? [event.callId] : [])));
   const pushInputs = (ids: readonly InputId[], envelope: boolean): void => {
     for (const id of ids) {
-      const text = inputs.get(id) ?? '';
-      messages.push({ role: 'user', content: envelope && steerEnvelope ? `${STEER_ENVELOPE_PREFIX}${text}` : text });
+      const record = inputs.get(id) ?? { text: '' };
+      const text = envelope && steerEnvelope ? `${STEER_ENVELOPE_PREFIX}${record.text}` : record.text;
+      // Text-only inputs keep the historical string content for maximal compatibility.
+      if (record.attachments === undefined || record.attachments.length === 0) {
+        messages.push({ role: 'user', content: text });
+        continue;
+      }
+      const blocks: UserContentBlock[] = inputToBlocks(text, record.attachments);
+      messages.push({ role: 'user', content: blocks });
     }
   };
   for (const event of events) {
     if (event.type === 'tool/result' && scriptCalls.has(event.callId)) continue;
     switch (event.type) {
       case 'input/accepted':
-        inputs.set(event.inputId, event.text);
+        inputs.set(event.inputId, {
+          text: event.text,
+          ...(event.attachments === undefined ? {} : { attachments: event.attachments }),
+        });
         break;
       case 'turn/started':
         pushInputs(event.inputIds, false);

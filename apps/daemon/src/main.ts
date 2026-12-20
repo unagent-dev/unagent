@@ -2,7 +2,7 @@ import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { isHarnessError, type ModelChoice, type PluginEntry, type SessionHostOptions } from '@unagent/contracts';
 import { MEMORY_TOOL_NAMES } from '@unagent/plugin-memory-local';
-import { createKernel, type AgentCatalog, type ModelEntrySpec, type SessionConfig } from '@unagent/kernel';
+import { createKernel, type AgentCatalog, type EventLog, type ModelEntrySpec, type SessionConfig } from '@unagent/kernel';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { computeBuildId, hashText, settingsPath, socketEndpoint, unagentHome } from '@unagent/protocol';
@@ -14,6 +14,7 @@ import { applyEnvOverrides, loadSettings, type Settings } from './settings.ts';
 import { restartRequiredSettingsHash } from './settings-policy.ts';
 import { sessionConfigFromSettings } from './session-settings.ts';
 import { provideApprovalSession } from './session-services.ts';
+import { provideAttachmentReader } from './attachment-store.ts';
 import { attachSessionMcpServers, createSessionMcpHook } from './session-mcp.ts';
 import { createSessionCatalogResolver } from './session-catalog.ts';
 import { resolveCliVersion } from './version.ts';
@@ -176,8 +177,10 @@ const provideSessionServices = async (
   scope: Parameters<typeof provideApprovalSession>[0],
   config: Parameters<typeof provideApprovalSession>[1],
   host?: SessionHostOptions,
+  context?: { log: EventLog },
 ): Promise<void> => {
   await provideApprovalSession(scope, config);
+  if (context !== undefined) provideAttachmentReader(scope, context.log);
   await provideSessionMcp?.(scope);
   if (host?.mcpServers !== undefined && host.mcpServers.length > 0) {
     await attachSessionMcpServers(scope, dataDir, host.mcpServers);

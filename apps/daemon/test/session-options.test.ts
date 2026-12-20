@@ -177,6 +177,7 @@ describe('session.options host embedding contract', () => {
     const raw = await daemon.connect();
     const init = (await raw.initialize()) as { capabilities?: string[] };
     expect(init.capabilities).toContain('turn.outputSchema');
+    expect(init.capabilities).toContain('image-attachments');
 
     await expect(
       raw.client.call('session.create', { cwd: testCwd, outputSchema: ['not', 'object'] as unknown as JsonSchema }),

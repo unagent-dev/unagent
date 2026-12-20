@@ -1,4 +1,4 @@
-import type { ModelRequest } from '@unagent/contracts';
+import { userContentToText, type ChatMessage, type ModelRequest } from '@unagent/contracts';
 
 /**
  * Structured checkpoint prompt. The shape follows what long coding tasks need
@@ -34,8 +34,17 @@ export const SUMMARY_INSTRUCTIONS = [
 export const SUMMARY_REQUEST = 'Summarize the conversation above into the required checkpoint now. Output only the summary sections.';
 
 /** Builds the summarizer request. No tools: the model only condenses. */
-export const buildSummaryRequest = (messages: ModelRequest['messages']): ModelRequest => ({
+export const buildSummaryRequest = (messages: readonly ChatMessage[]): ModelRequest => ({
   system: SUMMARY_INSTRUCTIONS,
-  messages: [...messages, { role: 'user', content: SUMMARY_REQUEST }],
+  // Image blocks carry locators only here (the compactor has no reader); flatten
+  // them to `[image …]` markers so summarization never sends unresolved bytes.
+  messages: [
+    ...messages.map((message) =>
+      message.role === 'user' && typeof message.content !== 'string'
+        ? { ...message, content: userContentToText(message.content) }
+        : message,
+    ),
+    { role: 'user', content: SUMMARY_REQUEST },
+  ],
   tools: [],
 });

@@ -1,3 +1,4 @@
+import type { AttachmentReader } from './attachments.ts';
 import type { ApprovalHub, ApprovalInbox, Approver } from './approval.ts';
 import type { UserInputInbox, UserInputPrompter } from './user-input.ts';
 import type { CommandRegistry } from './commands.ts';
@@ -45,6 +46,8 @@ export interface Services {
   model: ModelProvider;
   modelSource: ModelSource;
   store: SessionStore;
+  /** Session-scoped image blob reader for model requests; optional in text-only/test profiles. */
+  attachments?: AttachmentReader;
   multiagent: MultiagentProvider;
   approver: Approver;
   approvalInbox: ApprovalInbox;

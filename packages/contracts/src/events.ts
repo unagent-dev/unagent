@@ -5,8 +5,9 @@ import type { TokenUsage } from './model.ts';
 import type { MountSlot } from './mount.ts';
 import type { AgentKind, AgentProfileSpec, MessageKind, TaskStatus } from './multiagent.ts';
 import type { UserInputAnswer, UserInputOption } from './user-input.ts';
+import type { ImageAttachment } from './attachments.ts';
 
-export const SESSION_FORMAT_VERSION = 3;
+export const SESSION_FORMAT_VERSION = 4;
 
 /** `parent`: a task from the agent that started this one. `peer`: a team message from another agent. */
 export type InputSource = 'local' | 'remote' | 'test' | 'parent' | 'peer';
@@ -84,7 +85,7 @@ export interface SessionEventMap {
    * `mode: "workflow"`: the input came from /workflow <prompt> (or a task from an agent in that mode); the turn
    * that takes it gets run_script orchestration guidance, and agents started in it work the same way.
    */
-  'input/accepted': { inputId: InputId; text: string; source: InputSource; mode?: InputMode; /** Delivery intent; absent on v1 logs means `queue`. */ intent?: InputIntent; /** Client idempotency key; durable so retries after a restart do not duplicate input. */ clientMessageId?: string; /** Per-turn JSON Schema for structured output; durable so a queued/crashed input keeps it. */ outputSchema?: JsonSchema };
+  'input/accepted': { inputId: InputId; text: string; source: InputSource; mode?: InputMode; /** Delivery intent; absent on v1 logs means `queue`. */ intent?: InputIntent; /** Client idempotency key; durable so retries after a restart do not duplicate input. */ clientMessageId?: string; /** Per-turn JSON Schema for structured output; durable so a queued/crashed input keeps it. */ outputSchema?: JsonSchema; /** Image metadata/locators; bytes live in the session blob store, never inline in the log. */ attachments?: readonly ImageAttachment[] };
   'turn/started': { turnId: TurnId; inputIds: InputId[] };
   /**
    * Steer inputs claimed at a safe step boundary (after the previous model

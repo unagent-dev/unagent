@@ -76,6 +76,27 @@ class JsonlLogHandle implements SessionLogHandle {
     return readFile(join(this.dir, 'blobs', `${match[1]}.txt`), 'utf8');
   }
 
+  async putBlobBytes(data: Uint8Array): Promise<{ locator: string; sha256: string }> {
+    const hash = createHash('sha256').update(data).digest('hex');
+    await mkdir(join(this.dir, 'blobs'), { recursive: true });
+    // Content-addressed: identical bytes share one `<hash>.bin` file.
+    await writeFile(join(this.dir, 'blobs', `${hash}.bin`), data);
+    return { locator: `blob:${hash}`, sha256: hash };
+  }
+
+  async getBlobBytes(locator: string): Promise<Uint8Array> {
+    const match = BLOB_LOCATOR.exec(locator);
+    if (match === null) throw new HarnessError('log_corrupt', `invalid blob locator "${locator}"`);
+    try {
+      return await readFile(join(this.dir, 'blobs', `${match[1]}.bin`));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        throw new HarnessError('log_corrupt', `binary blob ${locator} is missing from the session store`);
+      }
+      throw error;
+    }
+  }
+
   async close(): Promise<void> {
     await this.fd?.close();
     this.fd = undefined;

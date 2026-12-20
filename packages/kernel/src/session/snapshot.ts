@@ -1,4 +1,4 @@
-import { addUsage, assistantNarration, emptyUsage, projectTeam, type JsonValue, type PendingUserInput, type RequestId, type SessionEvent, type SessionSnapshot, type SessionView, type ToolResult, type TranscriptItem, type UsageTotals } from '@unagent/contracts';
+import { addUsage, assistantNarration, emptyUsage, projectTeam, userContentToText, type ImageAttachment, type JsonValue, type PendingUserInput, type RequestId, type SessionEvent, type SessionSnapshot, type SessionView, type ToolResult, type TranscriptItem, type UsageTotals } from '@unagent/contracts';
 
 const BRIEF = 200;
 
@@ -21,7 +21,17 @@ type Folder = (fold: Fold, event: SessionEvent) => void;
 
 const FOLDERS: Partial<Record<SessionEvent['type'], Folder>> = {
   'input/accepted': (fold, event) => {
-    if (event.type === 'input/accepted') fold.transcript.push({ kind: 'user', text: event.text });
+    if (event.type === 'input/accepted') {
+      const attachments = event.attachments as readonly ImageAttachment[] | undefined;
+      const text =
+        attachments === undefined || attachments.length === 0
+          ? event.text
+          : userContentToText([
+              ...(event.text === '' ? [] : [{ type: 'text' as const, text: event.text }]),
+              ...attachments.map((attachment) => ({ type: 'image' as const, mediaType: attachment.mediaType, locator: attachment.locator, sha256: attachment.sha256 })),
+            ]);
+      fold.transcript.push({ kind: 'user', text });
+    }
   },
   'model/message': (fold, event) => {
     if (event.type !== 'model/message') return;

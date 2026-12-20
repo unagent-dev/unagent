@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { PluginEntry, SessionEvent, ToolDefinition } from '@unagent/contracts';
 import { startServer, type DaemonServer } from '@unagent/daemon';
-import { createKernel, type Kernel } from '@unagent/kernel';
+import { createKernel, type Kernel, type KernelOptions } from '@unagent/kernel';
 import { approvalClient } from '@unagent/plugin-approval-client';
 import { userInput } from '@unagent/plugin-user-input';
 import { LineDecoder, PROTOCOL_VERSION, RpcPeer, socketEndpoint, typedClient, type TypedClient } from '@unagent/protocol';
@@ -39,9 +39,11 @@ export const startTestDaemon = async (options: {
   tools?: ToolDefinition[];
   extra?: PluginEntry[];
   store?: MemorySessionStore;
+  provideSessionServices?: KernelOptions['provideSessionServices'];
 }): Promise<TestDaemon> => {
   const store = options.store ?? new MemorySessionStore();
   const kernel = await createKernel({
+    ...(options.provideSessionServices === undefined ? {} : { provideSessionServices: options.provideSessionServices }),
     plugins: [
       { plugin: loopDefault },
       { plugin: contextDefault },

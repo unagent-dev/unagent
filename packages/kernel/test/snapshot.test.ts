@@ -33,4 +33,15 @@ describe('projectSnapshot narration', () => {
     const snapshot = projectSnapshot([message('   ')], 'idle');
     expect(snapshot.transcript).toEqual([]);
   });
+
+  it('renders image attachments as a text marker in the transcript', () => {
+    const input = {
+      seq: 1, at: 0, sessionId: 's1', type: 'input/accepted', inputId: 'i1', text: '', source: 'local',
+      attachments: [
+        { kind: 'image', id: 'att_1', mediaType: 'image/png', sha256: 'a'.repeat(64), size: 8, locator: `blob:${'a'.repeat(64)}` },
+      ],
+    } as unknown as SessionEvent;
+    const snapshot = projectSnapshot([input], 'idle');
+    expect(snapshot.transcript).toEqual([{ kind: 'user', text: '[image image/png]' }]);
+  });
 });

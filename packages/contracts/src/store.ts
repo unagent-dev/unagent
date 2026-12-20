@@ -20,6 +20,10 @@ export interface SessionLogHandle {
   append(events: readonly SessionEvent[], options: { durable: boolean }): Promise<void>;
   putBlob(text: string): Promise<string>;
   getBlob(locator: string): Promise<string>;
+  /** Stores raw bytes (e.g. decoded image bytes) under `<sha256>.bin`. */
+  putBlobBytes(data: Uint8Array): Promise<{ locator: string; sha256: string }>;
+  /** Reads raw bytes previously stored with {@link putBlobBytes}. */
+  getBlobBytes(locator: string): Promise<Uint8Array>;
   close(): Promise<void>;
 }
 

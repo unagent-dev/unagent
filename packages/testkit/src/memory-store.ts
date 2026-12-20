@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   HarnessError,
   asSessionId,
@@ -17,6 +18,7 @@ interface Entry {
   /** Number of events covered by the last fsync. */
   durableCount: number;
   blobs: Map<string, string>;
+  byteBlobs: Map<string, Uint8Array>;
   updatedAt: number;
 }
 
@@ -28,7 +30,7 @@ export class MemorySessionStore implements SessionStore {
   readonly entries = new Map<string, Entry>();
 
   async create(header: LogHeader): Promise<SessionLogHandle> {
-    this.entries.set(header.sessionId, { header, events: [], durableCount: 0, blobs: new Map(), updatedAt: header.createdAt });
+    this.entries.set(header.sessionId, { header, events: [], durableCount: 0, blobs: new Map(), byteBlobs: new Map(), updatedAt: header.createdAt });
     return this.handle(header.sessionId);
   }
 
@@ -68,6 +70,7 @@ export class MemorySessionStore implements SessionStore {
         events: structuredClone(kept),
         durableCount: kept.length,
         blobs: new Map(entry.blobs),
+        byteBlobs: new Map(entry.byteBlobs),
         updatedAt: entry.updatedAt,
       });
     }
@@ -104,6 +107,17 @@ export class MemorySessionStore implements SessionStore {
         const text = entry().blobs.get(locator);
         if (text === undefined) throw new HarnessError('log_corrupt', `unknown blob ${locator}`);
         return text;
+      },
+      async putBlobBytes(data) {
+        const sha256 = createHash('sha256').update(data).digest('hex');
+        const locator = `blob:${sha256}`;
+        entry().byteBlobs.set(locator, new Uint8Array(data));
+        return { locator, sha256 };
+      },
+      async getBlobBytes(locator) {
+        const bytes = entry().byteBlobs.get(locator);
+        if (bytes === undefined) throw new HarnessError('log_corrupt', `unknown binary blob ${locator}`);
+        return bytes;
       },
       async close() {},
     };

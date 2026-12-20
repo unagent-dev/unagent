@@ -4,6 +4,7 @@ import { dirname } from 'node:path';
 import { localPrincipal, type Kernel } from '@unagent/kernel';
 import { LineDecoder, RpcPeer, canConnect } from '@unagent/protocol';
 import { AttachmentRegistry } from './attachments.ts';
+import { SessionAttachmentRegistry } from './attachment-store.ts';
 import { ClientConnection, DEFAULT_CONTROL, type DaemonControl } from './connection.ts';
 
 export interface DaemonServer {
@@ -11,12 +12,19 @@ export interface DaemonServer {
   close(): Promise<void>;
 }
 
-const serveSocket = (kernel: Kernel, socket: Socket, clientNumber: number, control: DaemonControl, attachments: AttachmentRegistry): void => {
+const serveSocket = (
+  kernel: Kernel,
+  socket: Socket,
+  clientNumber: number,
+  control: DaemonControl,
+  attachments: AttachmentRegistry,
+  imageAttachments: SessionAttachmentRegistry,
+): void => {
   socket.setEncoding('utf8');
   const peer = new RpcPeer((line) => {
     if (!socket.destroyed) socket.write(line);
   });
-  const connection = new ClientConnection(kernel, peer, localPrincipal(`local-${clientNumber}`), control, clientNumber, attachments);
+  const connection = new ClientConnection(kernel, peer, localPrincipal(`local-${clientNumber}`), control, clientNumber, attachments, imageAttachments);
   const decoder = new LineDecoder();
   socket.on('data', (chunk: string) => {
     for (const line of decoder.push(chunk)) peer.receive(line);
@@ -40,12 +48,13 @@ export const startServer = async (kernel: Kernel, socketPath: string, control: D
   if (posixSocket) await rm(socketPath, { force: true });
   let clients = 0;
   const attachments = new AttachmentRegistry();
+  const imageAttachments = new SessionAttachmentRegistry();
   const sockets = new Set<Socket>();
   const server: Server = createServer((socket) => {
     sockets.add(socket);
     socket.on('close', () => sockets.delete(socket));
     clients += 1;
-    serveSocket(kernel, socket, clients, control, attachments);
+    serveSocket(kernel, socket, clients, control, attachments, imageAttachments);
   });
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);

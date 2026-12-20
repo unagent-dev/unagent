@@ -1,4 +1,4 @@
-import { HarnessError, type CallId, type InputId, type JsonSchema, type JsonValue, type InputMode, type InputSource, type ModelChoice, type ModelDirectory, type SessionApprovalPolicy, type SessionHostOptions, type SpawnHandle, type SessionId, type SessionInfo, type Workspace } from '@unagent/contracts';
+import { HarnessError, type CallId, type ImageAttachment, type InputId, type JsonSchema, type JsonValue, type InputMode, type InputSource, type ModelChoice, type ModelDirectory, type SessionApprovalPolicy, type SessionHostOptions, type SpawnHandle, type SessionId, type SessionInfo, type Workspace } from '@unagent/contracts';
 import { runEmit } from '../host/hooks.ts';
 import type { PluginEventRegistry } from '../host/profile-check.ts';
 import type { Scope } from '../host/scope.ts';
@@ -308,14 +308,14 @@ export class Session {
     return () => this.listeners.delete(listener);
   }
 
-  async submit(text: string, source: InputSource, mode?: InputMode, options: { outputSchema?: JsonSchema } = {}): Promise<InputId> {
+  async submit(text: string, source: InputSource, mode?: InputMode, options: { outputSchema?: JsonSchema; attachments?: readonly ImageAttachment[] } = {}): Promise<InputId> {
     this.assertOpen(); const inputId = newInputId();
-    await this.log.append({ type: 'input/accepted', inputId, text, source, ...(mode === undefined ? {} : { mode }), ...(options.outputSchema === undefined ? {} : { outputSchema: options.outputSchema }) });
+    await this.log.append({ type: 'input/accepted', inputId, text, source, ...(mode === undefined ? {} : { mode }), ...(options.outputSchema === undefined ? {} : { outputSchema: options.outputSchema }), ...(options.attachments === undefined || options.attachments.length === 0 ? {} : { attachments: options.attachments }) });
     this.enqueue([inputId]); return inputId;
   }
 
   /** Mid-turn steer; routing and durable idempotency live in {@link acceptSteer}. */
-  steer(text: string, source: InputSource, options: { clientMessageId?: string } = {}): Promise<SteerResult> {
+  steer(text: string, source: InputSource, options: { clientMessageId?: string; attachments?: readonly ImageAttachment[] } = {}): Promise<SteerResult> {
     return acceptSteer(this, text, source, options);
   }
 

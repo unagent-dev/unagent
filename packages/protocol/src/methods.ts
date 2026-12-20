@@ -1,7 +1,7 @@
 import type {
   ApprovalScope,
   JsonSchema,
-  CommandInfo, CommandResult, CompactProgress, InputId, RequestId, SessionEvent, SessionHostApproval, SessionHostModel, SessionId, SessionInfo, SessionMcpServer, SessionSnapshot, SessionSummary, SessionSystemPrompt, SessionView, AgentRef, AgentStatus, TurnId, UserInputDecision } from '@unagent/contracts';
+  CommandInfo, CommandResult, CompactProgress, InputId, RequestId, SessionEvent, SessionHostApproval, SessionHostModel, SessionId, SessionInfo, SessionMcpServer, SessionSnapshot, SessionSummary, SessionSystemPrompt, SessionView, AgentRef, AgentStatus, TurnId, UserInputDecision, AttachmentPutParams, AttachmentPutResult, SubmitAttachmentRef } from '@unagent/contracts';
 
 export const PROTOCOL_VERSION = 1;
 export const SUPPORTED_VERSIONS: readonly number[] = [1];
@@ -14,6 +14,7 @@ export type Capability =
   | 'session.hostControls'
   | 'turn.steer'
   | 'turn.outputSchema'
+  | 'image-attachments'
   | 'session.steer'
   | 'approval.multi-client'
   | 'user-input'
@@ -168,6 +169,8 @@ export interface Methods {
       delivery?: TurnDelivery;
       clientMessageId?: string;
       outputSchema?: JsonSchema;
+      /** Images previously uploaded with `attachment.put`, in display order. */
+      attachments?: readonly SubmitAttachmentRef[];
     };
     result: {
       inputId: InputId;
@@ -175,6 +178,8 @@ export interface Methods {
       disposition?: SteerDisposition;
     };
   };
+  /** Uploads one image's base64 bytes to the session blob store; returns metadata/locator. */
+  'attachment.put': { params: AttachmentPutParams; result: AttachmentPutResult };
   /**
    * Alias for `turn.submit` with `delivery: 'steer'`. Prefer the `delivery`
    * field on `turn.submit` (issue #4); this method remains for earlier clients.

@@ -1,5 +1,5 @@
 import type Anthropic from '@anthropic-ai/sdk';
-import { toolArgsAsObject, type ChatMessage, type JsonValue, type ToolSpec } from '@unagent/contracts';
+import { HarnessError, toolArgsAsObject, type ChatMessage, type JsonValue, type ToolSpec } from '@unagent/contracts';
 
 type MessageParam = Anthropic.Beta.BetaMessageParam;
 type BlockParam = Anthropic.Beta.BetaContentBlockParam;
@@ -43,7 +43,21 @@ export const toMessages = (history: readonly ChatMessage[]): MessageParam[] => {
       if (last?.role === 'user' && Array.isArray(last.content) && last.content.every((block) => block.type === 'tool_result')) last.content.push(result);
       else out.push({ role: 'user', content: [result] });
     } else if (message.role === 'user') {
-      out.push({ role: 'user', content: message.content });
+      if (typeof message.content === 'string') {
+        out.push({ role: 'user', content: message.content });
+      } else {
+        const blocks: BlockParam[] = message.content.map((block) => {
+          if (block.type === 'text') return { type: 'text', text: block.text };
+          if (typeof block.data !== 'string' || block.data === '') {
+            throw new HarnessError('contract_violation', `image block ${block.locator} has no resolved base64 data`);
+          }
+          return {
+            type: 'image',
+            source: { type: 'base64', media_type: block.mediaType, data: block.data },
+          };
+        });
+        out.push({ role: 'user', content: blocks });
+      }
     } else {
       const blocks = assistantBlocks(message);
       // An assistant turn with nothing to say (e.g. an interrupted empty step) cannot be sent.

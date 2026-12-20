@@ -1,5 +1,6 @@
 import type { CallId, JsonObject, JsonValue } from './ids.ts';
 import type { FinishReason } from './model.ts';
+import type { UserContentBlock } from './attachments.ts';
 
 export interface ToolCall {
   id: CallId;
@@ -74,7 +75,7 @@ export const assistantNarration = (message: Pick<AssistantMessage, 'text' | 'rea
 
 /** Provider-neutral model history, always derived from the session log. */
 export type ChatMessage =
-  | { role: 'user'; content: string }
+  | { role: 'user'; content: string | readonly UserContentBlock[] }
   | { role: 'assistant'; content: string; toolCalls: ToolCall[]; reasoning?: string; raw?: ProviderBlocks }
   | { role: 'tool'; callId: CallId; content: string };
 

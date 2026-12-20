@@ -55,7 +55,7 @@ export class SessionManager {
   /** Persisted [selected_model].reasoning_effort adopted by top-level sessions before their own switch. */
   private readonly initialEffort: string | undefined;
   /** Shadows process-level services per session from its resolved config and ephemeral host options. */
-  private readonly provideSessionServices: ((scope: Scope, config: SessionConfig, host?: SessionHostOptions) => void | Promise<void>) | undefined;
+  private readonly provideSessionServices: ((scope: Scope, config: SessionConfig, host?: SessionHostOptions, context?: { log: EventLog }) => void | Promise<void>) | undefined;
   /** Builds a fresh per-session model directory from the resolved config. */
   private readonly resolveSessionModels: ((args: { scope: Scope; config: SessionConfig; isNew: boolean }) => SessionModelResolution | undefined | Promise<SessionModelResolution | undefined>) | undefined;
   /** Resolves a fresh subagent catalog for a session. */
@@ -75,7 +75,7 @@ export class SessionManager {
     mounts: { registry: MountRegistry; tools: ReadonlySet<string> }, models?: ModelDirectory, defaultModel?: string, now: () => number = Date.now,
     onModelChange?: (choice: ModelChoice, effort: string | null | undefined) => void,
     initialEffort?: string,
-    provideSessionServices?: (scope: Scope, config: SessionConfig, host?: SessionHostOptions) => void | Promise<void>,
+    provideSessionServices?: (scope: Scope, config: SessionConfig, host?: SessionHostOptions, context?: { log: EventLog }) => void | Promise<void>,
     resolveSessionModels?: (args: { scope: Scope; config: SessionConfig; isNew: boolean }) => SessionModelResolution | undefined | Promise<SessionModelResolution | undefined>,
     resolveSessionCatalog?: (args: { scope: Scope; config: SessionConfig }) => PreparedCatalog | undefined | Promise<PreparedCatalog | undefined>,
     catalogToolsForView?: (view: AgentCatalogView) => ToolDefinition[],
@@ -299,7 +299,7 @@ export class SessionManager {
       await this.compose(scope, lineage, sessionTools, host);
       // Let the composition root shadow process-level services with this
       // session's resolved config and ephemeral host options.
-      await this.provideSessionServices?.(scope, effectiveConfig, host);
+      await this.provideSessionServices?.(scope, effectiveConfig, host, { log });
     } catch (error) {
       await scope.dispose();
       throw error;

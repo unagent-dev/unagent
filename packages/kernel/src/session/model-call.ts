@@ -25,7 +25,7 @@ import type { PluginEventRegistry } from '../host/profile-check.ts';
 import type { Scope } from '../host/scope.ts';
 import type { EventLog } from '../log/event-log.ts';
 import { newCallId } from '../ids.ts';
-import { requireContext } from './context.ts';
+import { requireContext, resolveRequestMessages } from './context.ts';
 import { renderStructuredOutputNote } from './structured-output.ts';
 import { workflowNoteFor } from '../scripts/workflow.ts';
 import { isCodeDirectTool, renderCodeModeNote } from '../scripts/code-mode.ts';
@@ -170,7 +170,7 @@ const buildRequest = async (env: ModelCallEnv): Promise<ModelRequest> => {
   const system = withNote(await withSections(env, baseSystem), serverTools, workflowNote, codeNote, structuredNote);
   return {
     system,
-    messages: requireContext(env.scope).project(env.events(), { steerEnvelope: env.steerEnvelope?.() }),
+    messages: await resolveRequestMessages(requireContext(env.scope).project(env.events(), { steerEnvelope: env.steerEnvelope?.() }), env.scope),
     tools,
     ...(serverTools.length === 0 ? {} : { serverTools }),
     // A concrete override wins for this request; null/undefined keep the provider's configured effort.

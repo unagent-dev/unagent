@@ -1,4 +1,4 @@
-import type { InputId, InputSource, SessionEvent } from '@unagent/contracts';
+import type { ImageAttachment, InputId, InputSource, SessionEvent } from '@unagent/contracts';
 import { newInputId } from '../ids.ts';
 import type { EventLog } from '../log/event-log.ts';
 
@@ -83,7 +83,7 @@ export const acceptSteer = async (
   host: SteerHost,
   text: string,
   source: InputSource,
-  options: { clientMessageId?: string } = {},
+  options: { clientMessageId?: string; attachments?: readonly ImageAttachment[] } = {},
 ): Promise<SteerResult> => {
   host.assertOpen();
   if (options.clientMessageId !== undefined) {
@@ -103,6 +103,7 @@ export const acceptSteer = async (
     source,
     intent: 'steer',
     ...(options.clientMessageId === undefined ? {} : { clientMessageId: options.clientMessageId }),
+    ...(options.attachments === undefined || options.attachments.length === 0 ? {} : { attachments: options.attachments }),
   });
   if (host.isTurnActive()) {
     host.steers.push(inputId);

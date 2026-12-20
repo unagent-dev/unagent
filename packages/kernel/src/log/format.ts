@@ -27,6 +27,15 @@ const MIGRATIONS: readonly Migration[] = [
       return { ...log, header: { ...log.header, formatVersion: 3 } };
     },
   },
+  {
+    // v4 adds optional `attachments` metadata on `input/accepted`; image bytes
+    // live in the binary blob store. Existing events stay valid as-is, so the
+    // migration only advances the header.
+    from: 3,
+    migrate(log) {
+      return { ...log, header: { ...log.header, formatVersion: 4 } };
+    },
+  },
 ];
 
 export const upgradeLog = (log: LoadedLog, migrations: readonly Migration[] = MIGRATIONS): LoadedLog => {

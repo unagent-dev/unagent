@@ -5,6 +5,7 @@ import { createCommandRegistry } from './commands/registry.ts';
 import { loadPlugins } from './host/plugin-host.ts';
 import { checkProfile, type PluginEventRegistry } from './host/profile-check.ts';
 import { Scope } from './host/scope.ts';
+import type { EventLog } from './log/event-log.ts';
 import { prepareCatalog, type AgentCatalog, type PreparedCatalog } from './session/catalog.ts';
 import { createModelDirectory, mergeModelEntries, type ModelEntrySpec, type SessionModelResolution } from './session/directory.ts';
 import { SessionManager } from './session/manager.ts';
@@ -40,9 +41,10 @@ export interface KernelOptions {
    * Runs after a session scope forks and its composition plugins load, before
    * the session serves turns. Used to shadow process-level services (for
    * example an approver built from that session's fresh settings) without the
-   * kernel knowing about any plugin.
+   * kernel knowing about any plugin. The fourth argument exposes the session
+   * log so hosts can bind session-scoped blob-backed services.
    */
-  provideSessionServices?: (scope: Scope, config: SessionConfig, host?: SessionHostOptions) => void | Promise<void>;
+  provideSessionServices?: (scope: Scope, config: SessionConfig, host?: SessionHostOptions, context?: { log: EventLog }) => void | Promise<void>;
   /**
    * Builds the model directory (and may shadow `model` in the session scope)
    * from that session's fresh settings. When absent the kernel-wide startup

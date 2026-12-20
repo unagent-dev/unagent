@@ -22,25 +22,11 @@ import {
   type ServerInfo,
 } from '@unagent/protocol';
 import type { SetupController } from './setup.ts';
+import type { SessionAttachmentRegistry } from './attachment-store.ts';
+import { putAttachment, resolveTurnAttachments } from './attachment-rpc.ts';
+import { assertOutputSchemaCompilable } from './output-schema-check.ts';
 
-export const SERVER_CAPABILITIES: Capability[] = ['session.resume', 'session.resync', 'session.options', 'session.hostControls', 'turn.steer', 'turn.outputSchema', 'session.steer', 'approval.multi-client', 'user-input', 'daemon.control', 'commands', 'agent.send'];
-
-/**
- * Eagerly compiles a caller schema so a malformed one rejects the RPC with
- * invalid_params instead of failing the turn later. Structural shape is already
- * checked by readOutputSchema; the AJV service supplies compile-time checks.
- */
-const assertOutputSchemaCompilable = (kernel: Kernel, schema: unknown): void => {
-  if (schema === undefined) return;
-  const validator = kernel.profile.tryGet('validator');
-  if (validator === undefined) return;
-  try {
-    validator.validate(schema as Parameters<typeof validator.validate>[0], {});
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    throw new RpcError('invalid_params', `"outputSchema" is not a valid JSON Schema: ${detail}`);
-  }
-};
+export const SERVER_CAPABILITIES: Capability[] = ['session.resume', 'session.resync', 'session.options', 'session.hostControls', 'turn.steer', 'turn.outputSchema', 'image-attachments', 'session.steer', 'approval.multi-client', 'user-input', 'daemon.control', 'commands', 'agent.send'];
 
 /** What the process that owns the server lets clients see and do. */
 export interface DaemonControl {
@@ -70,6 +56,7 @@ export class ClientConnection {
   private initialized = false;
   private readonly connectionId?: number;
   private readonly attachments?: AttachmentRegistry;
+  private readonly imageAttachments?: SessionAttachmentRegistry;
 
   constructor(
     kernel: Kernel,
@@ -78,6 +65,7 @@ export class ClientConnection {
     control: DaemonControl = DEFAULT_CONTROL,
     connectionId?: number,
     attachments?: AttachmentRegistry,
+    imageAttachments?: SessionAttachmentRegistry,
   ) {
     this.kernel = kernel;
     this.peer = peer;
@@ -85,6 +73,7 @@ export class ClientConnection {
     this.control = control;
     this.connectionId = connectionId;
     this.attachments = attachments;
+    this.imageAttachments = imageAttachments;
     peer.onRequest = (method, params) => this.handle(method, params);
   }
 
@@ -194,14 +183,18 @@ export class ClientConnection {
       return { sessions: cwd === undefined ? sessions : sessions.filter((summary) => summary.cwd === cwd) };
     },
     'turn.submit': async (params) => {
-      const { sessionId, text, delivery, clientMessageId, outputSchema } = readTurnSubmitParams(params);
+      const { sessionId, text, delivery, clientMessageId, outputSchema, attachments: attachmentRefs } = readTurnSubmitParams(params);
       assertOutputSchemaCompilable(this.kernel, outputSchema);
+      const attachments = resolveTurnAttachments(this.imageAttachments, sessionId, attachmentRefs);
       if (delivery === 'steer') {
         const result = await this.kernel.bus.steer(
           this.principal,
           sessionId,
           text,
-          clientMessageId === undefined ? {} : { clientMessageId },
+          {
+            ...(clientMessageId === undefined ? {} : { clientMessageId }),
+            ...(attachments === undefined ? {} : { attachments }),
+          },
         );
         return { inputId: result.inputId, delivery: 'steer' as const, disposition: result.disposition };
       }
@@ -209,10 +202,14 @@ export class ClientConnection {
         this.principal,
         sessionId,
         text,
-        outputSchema === undefined ? {} : { outputSchema },
+        {
+          ...(outputSchema === undefined ? {} : { outputSchema }),
+          ...(attachments === undefined ? {} : { attachments }),
+        },
       );
       return { inputId, delivery: 'followUp' as const };
     },
+    'attachment.put': (params) => putAttachment(this.kernel, this.principal, this.imageAttachments, params),
     'turn.steer': async (params) => {
       const { sessionId, text, clientMessageId } = readSteerParams(params);
       return this.kernel.bus.steer(this.principal, sessionId, text, clientMessageId === undefined ? {} : { clientMessageId });

@@ -86,6 +86,14 @@ export class EventLog {
     return this.handle.putBlob(text);
   }
 
+  putBlobBytes(data: Uint8Array): Promise<{ locator: string; sha256: string }> {
+    return this.handle.putBlobBytes(data);
+  }
+
+  getBlobBytes(locator: string): Promise<Uint8Array> {
+    return this.handle.getBlobBytes(locator);
+  }
+
   private scheduleFlush(): void {
     if (this.flushScheduled) return;
     this.flushScheduled = true;

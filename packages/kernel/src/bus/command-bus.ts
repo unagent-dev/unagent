@@ -1,4 +1,4 @@
-import { HarnessError, type ApprovalScope, type CommandInfo, type CommandResult, type InputId, type JsonSchema, type RequestId, type SessionHandle, type SessionHostOptions, type SessionId, type UserInputDecision } from '@unagent/contracts';
+import { HarnessError, type ApprovalScope, type CommandInfo, type CommandResult, type ImageAttachment, type InputId, type JsonSchema, type RequestId, type SessionHandle, type SessionHostOptions, type SessionId, type UserInputDecision } from '@unagent/contracts';
 import { appendPluginEvent } from '../host/plugin-events.ts';
 import type { PluginEventRegistry } from '../host/profile-check.ts';
 import type { Scope } from '../host/scope.ts';
@@ -49,7 +49,7 @@ export class CommandBus {
     principal: Principal,
     sessionId: SessionId,
     text: string,
-    options: { outputSchema?: JsonSchema } = {},
+    options: { outputSchema?: JsonSchema; attachments?: readonly ImageAttachment[] } = {},
   ): Promise<InputId> {
     this.require(principal, 'session.command');
     return this.sessions.require(sessionId).submit(text, 'local', undefined, options);
@@ -60,7 +60,7 @@ export class CommandBus {
     principal: Principal,
     sessionId: SessionId,
     text: string,
-    options: { clientMessageId?: string } = {},
+    options: { clientMessageId?: string; attachments?: readonly ImageAttachment[] } = {},
   ): Promise<SteerResult> {
     this.require(principal, 'session.command');
     return this.sessions.require(sessionId).steer(text, 'local', options);
