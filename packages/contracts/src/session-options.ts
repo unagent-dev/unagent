@@ -1,4 +1,5 @@
 import type { SessionApprovalMode } from './approval.ts';
+import type { JsonSchema } from './ids.ts';
 import type { McpServerConfig } from './mcp.ts';
 
 /** Ephemeral system-prompt customization supplied by an embedding host for one session launch. */
@@ -56,4 +57,6 @@ export interface SessionHostOptions {
   model?: SessionHostModel;
   /** Ephemeral thinking-effort override for this session. */
   reasoningEffort?: string;
+  /** Session-default JSON Schema for the final assistant output; ephemeral, not written to settings. */
+  outputSchema?: JsonSchema;
 }

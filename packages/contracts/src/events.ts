@@ -1,4 +1,4 @@
-import type { CallId, InputId, JsonValue, RequestId, SessionId, TurnId } from './ids.ts';
+import type { CallId, InputId, JsonSchema, JsonValue, RequestId, SessionId, TurnId } from './ids.ts';
 import type { ApprovalPolicyConfig, SessionApprovalPolicy } from './approval.ts';
 import type { AssistantMessage, ToolResult, TurnOutcome } from './messages.ts';
 import type { TokenUsage } from './model.ts';
@@ -6,7 +6,7 @@ import type { MountSlot } from './mount.ts';
 import type { AgentKind, AgentProfileSpec, MessageKind, TaskStatus } from './multiagent.ts';
 import type { UserInputAnswer, UserInputOption } from './user-input.ts';
 
-export const SESSION_FORMAT_VERSION = 2;
+export const SESSION_FORMAT_VERSION = 3;
 
 /** `parent`: a task from the agent that started this one. `peer`: a team message from another agent. */
 export type InputSource = 'local' | 'remote' | 'test' | 'parent' | 'peer';
@@ -84,7 +84,7 @@ export interface SessionEventMap {
    * `mode: "workflow"`: the input came from /workflow <prompt> (or a task from an agent in that mode); the turn
    * that takes it gets run_script orchestration guidance, and agents started in it work the same way.
    */
-  'input/accepted': { inputId: InputId; text: string; source: InputSource; mode?: InputMode; /** Delivery intent; absent on v1 logs means `queue`. */ intent?: InputIntent; /** Client idempotency key; durable so retries after a restart do not duplicate input. */ clientMessageId?: string };
+  'input/accepted': { inputId: InputId; text: string; source: InputSource; mode?: InputMode; /** Delivery intent; absent on v1 logs means `queue`. */ intent?: InputIntent; /** Client idempotency key; durable so retries after a restart do not duplicate input. */ clientMessageId?: string; /** Per-turn JSON Schema for structured output; durable so a queued/crashed input keeps it. */ outputSchema?: JsonSchema };
   'turn/started': { turnId: TurnId; inputIds: InputId[] };
   /**
    * Steer inputs claimed at a safe step boundary (after the previous model
@@ -93,6 +93,8 @@ export interface SessionEventMap {
    * same turn. Consumed by recovery alongside `turn/started`.
    */
   'turn/steered': { turnId: TurnId; inputIds: InputId[] };
+  /** A structured-output attempt failed AJV validation and the errors were fed back for another attempt. */
+  'output/repair': { turnId: TurnId; attempt: number; errors: string[] };
   'step/started': { turnId: TurnId; step: number };
   'model/message': { turnId: TurnId; step: number; message: AssistantMessage; partial: boolean };
   'model/attempt': { turnId: TurnId; step: number; error: string; partialText: string };
@@ -180,6 +182,7 @@ export const DURABLE_EVENTS: ReadonlySet<SessionEventType> = new Set<SessionEven
   'session/closed',
   'input/accepted',
   'turn/steered',
+  'output/repair',
   'tool/started',
   'approval/resolved',
   'user-input/resolved',

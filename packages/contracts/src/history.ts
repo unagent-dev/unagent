@@ -28,6 +28,10 @@ export const renderToolResult = (result: ToolResult): string => {
 export const STEER_ENVELOPE_PREFIX =
   '（运行中补充/修正：请在继续完成原任务的前提下采纳以下内容，不要把它当成取代原任务的新主任务。）\n';
 
+/** Projection-only framing for structured-output validation repairs; never written to the log. */
+export const OUTPUT_REPAIR_ENVELOPE_PREFIX =
+  '（结构化输出校验未通过：请对照下面的错误修正，并只输出符合给定 JSON Schema 的 JSON，不要输出解释、Markdown 或代码围栏。）\n';
+
 export interface DeriveMessagesOptions {
   /** Wrap `turn/steered` inputs with the anchoring prefix. Defaults to true. */
   steerEnvelope?: boolean;
@@ -64,6 +68,12 @@ export const deriveMessages = (
         break;
       case 'turn/steered':
         pushInputs(event.inputIds, true);
+        break;
+      case 'output/repair':
+        messages.push({
+          role: 'user',
+          content: `${OUTPUT_REPAIR_ENVELOPE_PREFIX}第 ${event.attempt} 次校验错误：\n${event.errors.join('\n')}`,
+        });
         break;
       case 'model/message':
         messages.push({

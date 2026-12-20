@@ -247,6 +247,9 @@ importers:
       '@unagent/plugin-plugin-store-local':
         specifier: workspace:*
         version: link:../../plugins/plugin-store-local
+      '@unagent/plugin-validator-ajv':
+        specifier: workspace:*
+        version: link:../../plugins/validator-ajv
       '@unagent/testkit':
         specifier: workspace:*
         version: link:../testkit

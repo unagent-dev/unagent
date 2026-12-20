@@ -19,6 +19,8 @@ export interface ModelAnthropicConfig {
   fallbacks: boolean;
   /** Server-run web searches per request; 0 turns web search off. Each costs about $0.01 on the Claude API. */
   webSearchMaxUses: number;
+  /** Native JSON Schema via output_config.format; opt-in because model eligibility varies. */
+  structuredOutput: 'json_schema' | 'none';
 }
 
 const readEffort = (config: Record<string, unknown>): Effort | null => {
@@ -34,6 +36,12 @@ const readOptional = (config: Record<string, unknown>, key: string): string | nu
   // Never echo the value: it may be a secret.
   if (value !== null && (typeof value !== 'string' || value === '')) throw new HarnessError('config_invalid', `${PLUGIN}: "${key}" must be a non-empty string`);
   return value as string | null;
+};
+
+const readStructuredOutput = (config: Record<string, unknown>): ModelAnthropicConfig['structuredOutput'] => {
+  const value = config.structuredOutput ?? 'none';
+  if (value !== 'json_schema' && value !== 'none') throw new HarnessError('config_invalid', `${PLUGIN}: "structuredOutput" must be "json_schema" or "none"`);
+  return value;
 };
 
 const readMaxUses = (config: Record<string, unknown>): number => {
@@ -60,6 +68,7 @@ export const modelAnthropic = definePlugin<ModelAnthropicConfig>({
       effort: readEffort(config),
       fallbacks: config.fallbacks !== false,
       webSearchMaxUses: readMaxUses(config),
+      structuredOutput: readStructuredOutput(config),
     };
   },
   apply(ctx, config) {
@@ -70,7 +79,7 @@ export const modelAnthropic = definePlugin<ModelAnthropicConfig>({
     }
     ctx.provide('model', new AnthropicProvider({
       model: config.model, apiKey, baseUrl: config.baseUrl ?? undefined, maxTokens: config.maxTokens, effort: config.effort, fallbacks: config.fallbacks,
-      webSearchMaxUses: config.webSearchMaxUses,
+      webSearchMaxUses: config.webSearchMaxUses, structuredOutput: config.structuredOutput,
     }));
   },
 });

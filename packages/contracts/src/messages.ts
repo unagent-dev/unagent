@@ -84,7 +84,33 @@ export type ToolResult =
   | { status: 'ok'; output: JsonValue; truncated?: { locator: string; totalChars: number } }
   | { status: 'error'; code: ToolErrorCode; message: string };
 
+/** Where the accepted structured value came from in a structured-output turn. */
+export type StructuredOutputSource = 'final-text' | 'tool';
+
+/** Metadata for a turn that had an outputSchema active. */
+export interface StructuredOutputMeta {
+  /** Terminal outputs evaluated, including the accepted one. */
+  attempts: number;
+  /** Repair rounds fed back before acceptance (attempts - 1 on success). */
+  repaired: number;
+  source: StructuredOutputSource;
+}
+
+/** Stable failure codes for structured-output enforcement. */
+export type TurnFailureCode = 'output_schema_retries_exhausted' | 'output_schema_unavailable';
+
 export type TurnOutcome =
-  | { status: 'completed' }
+  | {
+      status: 'completed';
+      /** Parsed and schema-validated value; absent when no outputSchema was active. */
+      output?: JsonValue;
+      structured?: StructuredOutputMeta;
+    }
   | { status: 'interrupted'; reason: 'user' | 'crash' }
-  | { status: 'failed'; error: string };
+  | {
+      status: 'failed';
+      error: string;
+      code?: TurnFailureCode;
+      /** Human-readable validation errors from the final rejected attempt. */
+      validationErrors?: string[];
+    };

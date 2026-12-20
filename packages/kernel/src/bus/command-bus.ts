@@ -1,4 +1,4 @@
-import { HarnessError, type ApprovalScope, type CommandInfo, type CommandResult, type InputId, type RequestId, type SessionHandle, type SessionHostOptions, type SessionId, type UserInputDecision } from '@unagent/contracts';
+import { HarnessError, type ApprovalScope, type CommandInfo, type CommandResult, type InputId, type JsonSchema, type RequestId, type SessionHandle, type SessionHostOptions, type SessionId, type UserInputDecision } from '@unagent/contracts';
 import { appendPluginEvent } from '../host/plugin-events.ts';
 import type { PluginEventRegistry } from '../host/profile-check.ts';
 import type { Scope } from '../host/scope.ts';
@@ -45,9 +45,14 @@ export class CommandBus {
     return (await this.sessions.resume(sessionId, host)).session;
   }
 
-  submit(principal: Principal, sessionId: SessionId, text: string): Promise<InputId> {
+  submit(
+    principal: Principal,
+    sessionId: SessionId,
+    text: string,
+    options: { outputSchema?: JsonSchema } = {},
+  ): Promise<InputId> {
     this.require(principal, 'session.command');
-    return this.sessions.require(sessionId).submit(text, 'local');
+    return this.sessions.require(sessionId).submit(text, 'local', undefined, options);
   }
 
   /** Mid-turn steer with durable client idempotency; see Session.steer. */

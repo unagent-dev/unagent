@@ -1,4 +1,4 @@
-import { AGENT_LOOP_CONTRACTS, HarnessError, type AgentLoop, type CompactProgress, type InputId, type SessionApprovalPolicy, type TurnId, type TurnOutcome } from '@unagent/contracts';
+import { AGENT_LOOP_CONTRACTS, HarnessError, type AgentLoop, type CompactProgress, type InputId, type JsonSchema, type SessionApprovalPolicy, type TurnId, type TurnOutcome } from '@unagent/contracts';
 import { requireContract } from '../host/contracts.ts';
 import type { PluginEventRegistry } from '../host/profile-check.ts';
 import type { Scope } from '../host/scope.ts';
@@ -33,6 +33,8 @@ export interface TurnEnv {
   scriptHintEvery?: number;
   /** Per-session model-request cap; undefined lets the loop use its own config. */
   maxSteps?: number | null;
+  /** JSON Schema enforced on this turn's terminal output (turn override or session default). */
+  outputSchema?: JsonSchema;
   pluginEvents?: PluginEventRegistry;
   onCompactProgress?: (turnId: TurnId, progress: CompactProgress) => void;
   /** Atomically takes steer inputs waiting for this turn at a boundary. */
@@ -50,9 +52,24 @@ export const assertAgentLoop = (loop: AgentLoop | undefined): AgentLoop =>
 /** A loop may return anything at runtime; only the documented outcomes reach the log. */
 const checkOutcome = (outcome: unknown): TurnOutcome => {
   const value = outcome as Partial<TurnOutcome> | undefined;
-  if (value?.status === 'completed') return { status: 'completed' };
+  if (value?.status === 'completed') {
+    const completed = value as Extract<TurnOutcome, { status: 'completed' }>;
+    return {
+      status: 'completed',
+      ...(completed.output === undefined ? {} : { output: completed.output }),
+      ...(completed.structured === undefined ? {} : { structured: completed.structured }),
+    };
+  }
   if (value?.status === 'interrupted') return INTERRUPTED;
-  if (value?.status === 'failed') return { status: 'failed', error: typeof value.error === 'string' ? value.error : 'agent loop failed' };
+  if (value?.status === 'failed') {
+    const failed = value as Extract<TurnOutcome, { status: 'failed' }>;
+    return {
+      status: 'failed',
+      error: typeof failed.error === 'string' ? failed.error : 'agent loop failed',
+      ...(failed.code === undefined ? {} : { code: failed.code }),
+      ...(Array.isArray(failed.validationErrors) ? { validationErrors: failed.validationErrors.filter((item): item is string => typeof item === 'string') } : {}),
+    };
+  }
   throw new HarnessError('contract_violation', 'agent loop returned an unknown turn outcome');
 };
 

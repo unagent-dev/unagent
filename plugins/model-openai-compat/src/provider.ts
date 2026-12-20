@@ -1,5 +1,6 @@
 import type { FinishReason, JsonValue, ModelEvent, ModelProvider, ModelRequest } from '@unagent/contracts';
 import { DEEPSEEK_SERVER_TOOLS, WEB_SEARCH, buildBody, mapFinish, parseArguments, type ThinkingOptions } from './mapping.ts';
+import type { StructuredOutputMode } from './structured-output.ts';
 import { readSseData } from './sse.ts';
 
 export interface OpenAiCompatOptions {
@@ -12,6 +13,8 @@ export interface OpenAiCompatOptions {
   reasoningEffort?: string | null;
   /** DeepSeek's server web tools (deepseek_web_search, deepseek_read_url); only DeepSeek's API accepts them. */
   webSearch?: boolean;
+  /** Native response_format mode for turns carrying outputSchema; defaults to safe json_object. */
+  structuredOutput?: StructuredOutputMode;
   fetch?: typeof fetch;
 }
 
@@ -152,13 +155,32 @@ export class OpenAiCompatProvider implements ModelProvider {
     const effort = request.reasoningEffort === undefined || request.reasoningEffort === null ? (this.options.reasoningEffort ?? null) : request.reasoningEffort;
     const thinking = { thinking: this.options.thinking ?? null, reasoningEffort: effort };
     const auth: Record<string, string> = apiKey === undefined ? {} : { authorization: `Bearer ${apiKey}` };
-    const response = await (this.options.fetch ?? fetch)(`${baseUrl.replace(/\/+$/, '')}/chat/completions`, {
-      method: 'POST',
-      signal,
-      headers: { 'content-type': 'application/json', ...auth, ...headers },
-      body: JSON.stringify(buildBody(request, model, includeUsage, thinking, this.options.webSearch === true)),
-    });
-    if (!response.ok || response.body === null) throw new Error(await errorText(response));
+    const url = `${baseUrl.replace(/\/+$/, '')}/chat/completions`;
+    const send = async (structuredMode: StructuredOutputMode | undefined): Promise<Response> =>
+      (this.options.fetch ?? fetch)(url, {
+        method: 'POST',
+        signal,
+        headers: { 'content-type': 'application/json', ...auth, ...headers },
+        body: JSON.stringify(buildBody(request, model, includeUsage, thinking, this.options.webSearch === true, structuredMode)),
+      });
+
+    let response = await send(this.options.structuredOutput ?? 'json_object');
+    if (!response.ok || response.body === null) {
+      const detail = await errorText(response);
+      // Some gateways reject response_format/json_schema even when they claim OpenAI
+      // compatibility. Retry once without the native field; the kernel AJV gate still enforces.
+      if (
+        request.outputSchema !== undefined &&
+        response.status === 400 &&
+        /response_format|json_schema|structured output/i.test(detail) &&
+        this.options.structuredOutput !== 'none'
+      ) {
+        response = await send('none');
+        if (!response.ok || response.body === null) throw new Error(await errorText(response));
+        return response.body;
+      }
+      throw new Error(detail);
+    }
     return response.body;
   }
 }

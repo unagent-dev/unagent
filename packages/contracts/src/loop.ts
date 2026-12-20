@@ -1,9 +1,17 @@
-import type { CallId, InputId, TurnId } from './ids.ts';
+import type { CallId, InputId, JsonSchema, JsonValue, TurnId } from './ids.ts';
 import type { AssistantMessage, ChatMessage, ToolResult, TurnOutcome } from './messages.ts';
 
 /** Contract versions this kernel accepts, newest first. The kernel keeps the previous major for one release. */
 export const AGENT_LOOP_CONTRACTS = ['agent-loop@1'] as const;
 export type AgentLoopContract = (typeof AGENT_LOOP_CONTRACTS)[number];
+
+/** Maximum AJV repair rounds after the first rejected structured output (so up to 3 attempts). */
+export const MAX_OUTPUT_REPAIR_ATTEMPTS = 2;
+
+/** Result of validating one terminal model output against the active outputSchema. */
+export type OutputVerdict =
+  | { ok: true; value: JsonValue }
+  | { ok: false; errors: string[] };
 
 /** What one model call produced. The kernel has already logged it. */
 export type ModelCallResult =
@@ -54,6 +62,12 @@ export interface TurnHandle {
    * message's tool calls have all resolved (or before the first request).
    */
   drainSteers?(): Promise<readonly InputId[]>;
+  /** JSON Schema active for this turn (session default or per-turn override); absent: no enforcement. */
+  readonly outputSchema?: JsonSchema;
+  /** Extracts JSON from the terminal text and validates it against {@link outputSchema} via the AJV service. */
+  validateFinalOutput?(text: string): OutputVerdict;
+  /** Persists an `output/repair` correction so the next model request projects the AJV errors. */
+  recordOutputRepair?(errors: readonly string[]): Promise<void>;
 }
 
 /** Runs the steps of one turn. The kernel writes turn/started before and turn/completed after. */

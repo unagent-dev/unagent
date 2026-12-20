@@ -3,7 +3,9 @@ import {
   type CallId,
   type CompactProgress,
   type InputId,
+  type JsonSchema,
   type ModelCallResult,
+  type OutputVerdict,
   type SessionApprovalPolicy,
   type SessionEventDraft,
   type ToolCall,
@@ -17,6 +19,7 @@ import type { EventLog } from '../log/event-log.ts';
 import type { ToolPipeline } from '../tools/pipeline.ts';
 import { requireContext } from './context.ts';
 import { runModelStep, type ModelCallEnv } from './model-call.ts';
+import { evaluateStructuredOutput } from './structured-output.ts';
 import { HintCounter, withScriptHint } from '../scripts/hints.ts';
 import { RUN_SCRIPT } from '../scripts/tool.ts';
 import { findOpenCalls } from './open-calls.ts';
@@ -55,6 +58,8 @@ export interface TurnControllerEnv {
   claimSteerBatch?: () => InputId[];
   /** Whether projected steer messages get the anchoring envelope. */
   steerEnvelope?: () => boolean;
+  /** JSON Schema enforced on this turn's terminal output. */
+  outputSchema?: JsonSchema;
 }
 
 /** How the turn ended, used in the result of calls the kernel closes. */
@@ -94,6 +99,8 @@ export class TurnController {
   private readonly hints: HintCounter;
   /** Automatic compaction may run at most once for this turn, across all steps. */
   private readonly salvageState = { attempted: false };
+  /** Number of structured-output repairs already logged for this turn. */
+  private outputRepairCount = 0;
 
   constructor(env: TurnControllerEnv) {
     this.env = env;
@@ -110,6 +117,9 @@ export class TurnController {
       callModel: () => this.callModel(),
       runTool: (callId: CallId) => this.runTool(callId),
       drainSteers: () => this.drainSteers(),
+      ...(env.outputSchema === undefined ? {} : { outputSchema: env.outputSchema }),
+      validateFinalOutput: (text: string) => this.validateFinalOutput(text),
+      recordOutputRepair: (errors: readonly string[]) => this.recordOutputRepair(errors),
     });
   }
 
@@ -151,6 +161,20 @@ export class TurnController {
     if (ids.length === 0) return [];
     await this.env.log.append({ type: 'turn/steered', turnId: this.env.turnId, inputIds: ids });
     return ids;
+  }
+
+  private validateFinalOutput(text: string): OutputVerdict {
+    this.assertLive();
+    const schema = this.env.outputSchema;
+    if (schema === undefined) return { ok: true, value: text };
+    const validator = this.env.scope.tryGet('validator');
+    return evaluateStructuredOutput(schema, text, validator);
+  }
+
+  private async recordOutputRepair(errors: readonly string[]): Promise<void> {
+    this.assertLive();
+    this.outputRepairCount += 1;
+    await this.append({ type: 'output/repair', turnId: this.env.turnId, attempt: this.outputRepairCount, errors: [...errors] });
   }
 
   private async callModel(): Promise<ModelCallResult> {
@@ -215,7 +239,7 @@ export class TurnController {
   }
 
   private modelEnv(): ModelCallEnv {
-    const { scope, cwd, maxContextTokens, turnId, log, onDelta, onReasoning, sessionPolicy, reasoningEffort, workflowMode, collaborativeAgents, presentation, pluginSettings, pluginEvents, onCompactProgress, steerEnvelope } = this.env;
+    const { scope, cwd, maxContextTokens, turnId, log, onDelta, onReasoning, sessionPolicy, reasoningEffort, workflowMode, collaborativeAgents, presentation, pluginSettings, pluginEvents, onCompactProgress, steerEnvelope, outputSchema } = this.env;
     return {
       scope, cwd, maxContextTokens, turnId, log, onDelta, onReasoning,
       events: () => log.events, append: (draft) => this.append(draft),
@@ -223,6 +247,7 @@ export class TurnController {
       ...(onCompactProgress === undefined ? {} : { onCompactProgress: (progress: CompactProgress) => onCompactProgress(turnId, progress) }),
       salvageState: this.salvageState,
       ...(steerEnvelope === undefined ? {} : { steerEnvelope }),
+      ...(outputSchema === undefined ? {} : { outputSchema }),
       ...(sessionPolicy === undefined ? {} : { sessionPolicy }),
       ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
       ...(workflowMode === undefined ? {} : { workflowMode }),

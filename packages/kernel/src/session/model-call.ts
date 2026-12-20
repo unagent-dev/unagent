@@ -8,6 +8,7 @@ import {
   type CompactProgress,
   type ContextCompactor,
   type FinishReason,
+  type JsonSchema,
   type PromptSection,
   type ProviderBlocks,
   type SessionApprovalPolicy,
@@ -25,6 +26,7 @@ import type { Scope } from '../host/scope.ts';
 import type { EventLog } from '../log/event-log.ts';
 import { newCallId } from '../ids.ts';
 import { requireContext } from './context.ts';
+import { renderStructuredOutputNote } from './structured-output.ts';
 import { workflowNoteFor } from '../scripts/workflow.ts';
 import { isCodeDirectTool, renderCodeModeNote } from '../scripts/code-mode.ts';
 import { routeTask } from '../scripts/route.ts';
@@ -60,6 +62,8 @@ export interface ModelCallEnv {
   pluginSettings?: () => Readonly<Record<string, unknown>>;
   /** Whether projected steer messages get the anchoring envelope. */
   steerEnvelope?: () => boolean;
+  /** Active output schema for this turn; injected as a prompt note when present. */
+  outputSchema?: JsonSchema;
 }
 
 export type StepOutcome =
@@ -114,11 +118,12 @@ export const SERVER_SEARCH_NOTE = [
 ].join('\n');
 
 /** run_script guidance is added only in workflow mode (/workflow); by default the model just has the tool. */
-const withNote = (system: string, serverTools: readonly string[], workflowNote?: string, codeNote?: string): string => {
+const withNote = (system: string, serverTools: readonly string[], workflowNote?: string, codeNote?: string, structuredNote?: string): string => {
   const notes = [
     ...(serverTools.includes('web_search') ? [SERVER_SEARCH_NOTE] : []),
     ...(codeNote === undefined ? [] : [codeNote]),
     ...(workflowNote === undefined ? [] : [workflowNote]),
+    ...(structuredNote === undefined ? [] : [structuredNote]),
   ];
   return [system, ...notes].filter((part) => part !== '').join('\n\n');
 };
@@ -159,16 +164,17 @@ const buildRequest = async (env: ModelCallEnv): Promise<ModelRequest> => {
     env.workflowMode?.() === true && allToolDefinitions.some((tool) => tool.name === 'run_script')
       ? workflowNoteFor(env.collaborativeAgents?.() === true)
       : undefined;
+  const structuredNote = renderStructuredOutputNote(env.outputSchema);
   const baseSystem =
     prompt === undefined ? '' : await prompt.build(env.cwd, { toolNames: allToolDefinitions.map((tool) => tool.name) });
-  const system = withNote(await withSections(env, baseSystem), serverTools, workflowNote, codeNote);
+  const system = withNote(await withSections(env, baseSystem), serverTools, workflowNote, codeNote, structuredNote);
   return {
     system,
     messages: requireContext(env.scope).project(env.events(), { steerEnvelope: env.steerEnvelope?.() }),
     tools,
     ...(serverTools.length === 0 ? {} : { serverTools }),
     // A concrete override wins for this request; null/undefined keep the provider's configured effort.
-    ...(typeof effort === 'string' && effort !== '' ? { reasoningEffort: effort } : {}),
+    ...(typeof effort === 'string' && effort !== '' ? { reasoningEffort: effort } : {}), outputSchema: env.outputSchema,
   };
 };
 

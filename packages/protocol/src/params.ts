@@ -1,6 +1,7 @@
 import { isAbsolute } from 'node:path';
-import { asRequestId, asSessionId, type McpServerConfig, type RequestId, type SessionApprovalMode, type SessionHostApproval, type SessionHostModel, type SessionHostOptions, type SessionId, type SessionMcpServer, type SessionSystemPrompt, type UserInputAnswer, type UserInputDecision } from '@unagent/contracts';
+import { asRequestId, asSessionId, type JsonSchema, type McpServerConfig, type RequestId, type SessionApprovalMode, type SessionHostApproval, type SessionHostModel, type SessionHostOptions, type SessionId, type SessionMcpServer, type SessionSystemPrompt, type UserInputAnswer, type UserInputDecision } from '@unagent/contracts';
 import { RpcError } from './errors.ts';
+import { readOutputSchema } from './output-schema.ts';
 
 const MCP_SERVER_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 const APPROVAL_MODES: readonly SessionApprovalMode[] = ['ask', 'read-only', 'allow-all'];
@@ -218,6 +219,7 @@ export const readTurnSubmitParams = (
   text: string;
   delivery: 'steer' | 'followUp';
   clientMessageId?: string;
+  outputSchema?: JsonSchema;
 } => {
   const sessionId = readSessionId(params);
   const text = readString(params, 'text');
@@ -229,7 +231,7 @@ export const readTurnSubmitParams = (
     delivery = params.delivery;
   }
   const clientMessageId = readClientMessageId(params);
-  return { sessionId, text, delivery, ...(clientMessageId === undefined ? {} : { clientMessageId }) };
+  return { sessionId, text, delivery, ...(clientMessageId === undefined ? {} : { clientMessageId }), ...(params.outputSchema === undefined ? {} : { outputSchema: readOutputSchema(params.outputSchema) }) };
 };
 
 /** Validates `turn.steer` params: text plus an optional durable client idempotency key. */
@@ -315,7 +317,8 @@ export const readSessionHostOptions = (params: Record<string, unknown>): Session
   const approval = params.approval === undefined ? undefined : readHostApproval(params.approval);
   const disabledTools = params.disabledTools === undefined ? undefined : readToolNameList(params.disabledTools, 'disabledTools');
   const modelControls = readHostModelControls(params);
-  const values = [systemPrompt, mcpServers, skillDirs, approval, disabledTools, modelControls.model, modelControls.reasoningEffort];
+  const outputSchema = params.outputSchema === undefined ? undefined : readOutputSchema(params.outputSchema);
+  const values = [systemPrompt, mcpServers, skillDirs, approval, disabledTools, modelControls.model, modelControls.reasoningEffort, outputSchema];
   if (values.every((value) => value === undefined)) return undefined;
   return {
     ...(systemPrompt === undefined ? {} : { systemPrompt }),
@@ -323,6 +326,6 @@ export const readSessionHostOptions = (params: Record<string, unknown>): Session
     ...(skillDirs === undefined ? {} : { skillDirs }),
     ...(approval === undefined ? {} : { approval }),
     ...(disabledTools === undefined ? {} : { disabledTools }),
-    ...modelControls,
+    ...modelControls, ...(outputSchema === undefined ? {} : { outputSchema }),
   };
 };

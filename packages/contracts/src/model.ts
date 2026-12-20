@@ -25,6 +25,12 @@ export interface ModelRequest {
    * from `ModelInfo.effortLevels`.
    */
   reasoningEffort?: string | null;
+  /**
+   * JSON Schema this turn's final output must satisfy. Providers may map it to
+   * a native structured-output field as an optimization; the kernel always
+   * validates the result with the AJV service before settling.
+   */
+  outputSchema?: JsonSchema;
 }
 
 export type FinishReason = 'stop' | 'tool_use' | 'length' | 'filtered';

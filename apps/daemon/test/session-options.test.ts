@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { JsonSchema } from '@unagent/contracts';
 import { packagesLocal } from '@unagent/plugin-packages-local';
 import { RemoteError } from '@unagent/protocol';
 import { FakeModel, callTool, say } from '@unagent/testkit';
@@ -169,5 +170,46 @@ describe('session.options host embedding contract', () => {
     await expect(
       raw.client.call('session.create', { cwd: testCwd, reasoningEffort: '' }),
     ).rejects.toBeInstanceOf(RemoteError);
+  });
+
+  it('advertises turn.outputSchema, rejects bad schemas, and returns parsed output', async () => {
+    daemon = await startTestDaemon({ model: new FakeModel([say('{"answer":"done"}')]) });
+    const raw = await daemon.connect();
+    const init = (await raw.initialize()) as { capabilities?: string[] };
+    expect(init.capabilities).toContain('turn.outputSchema');
+
+    await expect(
+      raw.client.call('session.create', { cwd: testCwd, outputSchema: ['not', 'object'] as unknown as JsonSchema }),
+    ).rejects.toBeInstanceOf(RemoteError);
+    await expect(
+      raw.client.call('session.create', { cwd: testCwd, outputSchema: 'nope' as unknown as JsonSchema }),
+    ).rejects.toBeInstanceOf(RemoteError);
+
+    const schema = { type: 'object', properties: { answer: { type: 'string' } }, required: ['answer'] };
+    const created = await raw.client.call('session.create', { cwd: testCwd, outputSchema: schema });
+    await raw.client.call('turn.submit', { sessionId: created.sessionId, text: 'go' });
+    const completed = await raw.waitFor('turn/completed');
+    if (completed.type !== 'turn/completed') throw new Error('expected turn/completed');
+    expect(completed.outcome.status).toBe('completed');
+    if (completed.outcome.status !== 'completed') throw new Error('not completed');
+    expect(completed.outcome.output).toEqual({ answer: 'done' });
+    expect(completed.outcome.structured).toMatchObject({ attempts: 1, repaired: 0 });
+  });
+
+  it('accepts a per-turn outputSchema on turn.submit', async () => {
+    daemon = await startTestDaemon({ model: new FakeModel([say('{"ok":true}')]) });
+    const raw = await daemon.connect();
+    await raw.initialize();
+    const created = await raw.client.call('session.create', { cwd: testCwd });
+    await raw.client.call('turn.submit', {
+      sessionId: created.sessionId,
+      text: 'go',
+      outputSchema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
+    });
+    const completed = await raw.waitFor('turn/completed');
+    if (completed.type !== 'turn/completed') throw new Error('expected turn/completed');
+    expect(completed.outcome.status).toBe('completed');
+    if (completed.outcome.status !== 'completed') throw new Error('not completed');
+    expect(completed.outcome.output).toEqual({ ok: true });
   });
 });

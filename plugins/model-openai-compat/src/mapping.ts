@@ -1,4 +1,5 @@
 import { toolArgumentsJson, type ChatMessage, type FinishReason, type JsonValue, type ModelRequest } from '@unagent/contracts';
+import { renderResponseFormat, type StructuredOutputMode } from './structured-output.ts';
 
 /** Provider tag on raw blocks this plugin logs: DeepSeek's server tool steps of one reply. */
 export const DEEPSEEK_SERVER_TOOLS = 'deepseek-server-tools';
@@ -52,8 +53,10 @@ const serverTools = (request: ModelRequest, webSearch: boolean): object[] =>
 
 export const buildBody = (
   request: ModelRequest, model: string, includeUsage: boolean, options: ThinkingOptions = { thinking: null, reasoningEffort: null }, webSearch = false,
+  structuredMode?: StructuredOutputMode,
 ): Record<string, unknown> => {
   const tools = [...functionTools(request), ...serverTools(request, webSearch)];
+  const responseFormat = renderResponseFormat(request.outputSchema, structuredMode);
   return {
   model,
   stream: true,
@@ -62,6 +65,7 @@ export const buildBody = (
   ...(includeUsage ? { stream_options: { include_usage: true } } : {}),
   messages: [...(request.system === '' ? [] : [{ role: 'system', content: request.system }]), ...request.messages.map(toWire)],
   ...(tools.length === 0 ? {} : { tools }),
+  ...(responseFormat === undefined ? {} : { response_format: responseFormat }),
   };
 };
 

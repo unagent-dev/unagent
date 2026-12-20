@@ -16,6 +16,8 @@ export interface AnthropicOptions {
   fallbacks: boolean;
   /** Searches per request with the server-run web search tool; 0 does not offer it. */
   webSearchMaxUses: number;
+  /** Native JSON Schema output (`output_config.format`); opt-in because eligibility is model-gated. */
+  structuredOutput?: 'json_schema' | 'none';
   /** For tests. */
   client?: Anthropic;
 }
@@ -63,6 +65,11 @@ export class AnthropicProvider implements ModelProvider {
     const { model, maxTokens, fallbacks, webSearchMaxUses } = this.options;
     // A session override wins; null/undefined keep the effort configured on the model entry.
     const effort = request.reasoningEffort === undefined || request.reasoningEffort === null ? this.options.effort : (request.reasoningEffort as Effort);
+    const outputConfig: Record<string, unknown> = {};
+    if (effort !== null) outputConfig.effort = effort;
+    if (request.outputSchema !== undefined && this.options.structuredOutput === 'json_schema') {
+      outputConfig.format = { type: 'json_schema', schema: request.outputSchema };
+    }
     // Basic search runs on the API without code execution, so its results stay plain blocks in the log.
     const search: Anthropic.Beta.BetaToolUnion[] = request.serverTools?.includes(WEB_SEARCH) === true && webSearchMaxUses > 0
       ? [{ type: 'web_search_20250305', name: WEB_SEARCH, max_uses: webSearchMaxUses }]
@@ -77,7 +84,9 @@ export class AnthropicProvider implements ModelProvider {
       messages: toMessages(request.messages),
       ...(tools.length === 0 ? {} : { tools }),
       thinking: { type: 'adaptive', display: 'summarized' },
-      ...(effort === null ? {} : { output_config: { effort } }),
+      ...(Object.keys(outputConfig).length === 0
+        ? {}
+        : { output_config: outputConfig as unknown as NonNullable<StreamParams['output_config']> }),
       ...(fallbacks ? { betas: [FALLBACK_BETA], fallbacks: 'default' as const } : {}),
     };
   }

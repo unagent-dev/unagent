@@ -23,7 +23,24 @@ import {
 } from '@unagent/protocol';
 import type { SetupController } from './setup.ts';
 
-export const SERVER_CAPABILITIES: Capability[] = ['session.resume', 'session.resync', 'session.options', 'session.hostControls', 'turn.steer', 'session.steer', 'approval.multi-client', 'user-input', 'daemon.control', 'commands', 'agent.send'];
+export const SERVER_CAPABILITIES: Capability[] = ['session.resume', 'session.resync', 'session.options', 'session.hostControls', 'turn.steer', 'turn.outputSchema', 'session.steer', 'approval.multi-client', 'user-input', 'daemon.control', 'commands', 'agent.send'];
+
+/**
+ * Eagerly compiles a caller schema so a malformed one rejects the RPC with
+ * invalid_params instead of failing the turn later. Structural shape is already
+ * checked by readOutputSchema; the AJV service supplies compile-time checks.
+ */
+const assertOutputSchemaCompilable = (kernel: Kernel, schema: unknown): void => {
+  if (schema === undefined) return;
+  const validator = kernel.profile.tryGet('validator');
+  if (validator === undefined) return;
+  try {
+    validator.validate(schema as Parameters<typeof validator.validate>[0], {});
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new RpcError('invalid_params', `"outputSchema" is not a valid JSON Schema: ${detail}`);
+  }
+};
 
 /** What the process that owns the server lets clients see and do. */
 export interface DaemonControl {
@@ -161,11 +178,13 @@ export class ClientConnection {
       const cwd = readString(params, 'cwd');
       if (!isAbsolute(cwd)) throw new RpcError('invalid_params', '"cwd" must be an absolute path');
       const host = readSessionHostOptions(params);
+      assertOutputSchemaCompilable(this.kernel, host?.outputSchema);
       return this.attach(await this.kernel.bus.create(this.principal, cwd, host), 0);
     },
     'session.attach': (params) => this.attach(this.kernel.bus.read(this.principal, readSessionId(params)), readInteger(params, 'afterSeq', 0)),
     'session.resume': async (params) => {
       const host = readSessionHostOptions(params);
+      assertOutputSchemaCompilable(this.kernel, host?.outputSchema);
       return this.attach(await this.kernel.bus.resume(this.principal, readSessionId(params), host), readInteger(params, 'afterSeq', 0));
     },
     'session.resync': (params) => this.attach(this.kernel.bus.read(this.principal, readSessionId(params)), 0, true),
@@ -175,7 +194,8 @@ export class ClientConnection {
       return { sessions: cwd === undefined ? sessions : sessions.filter((summary) => summary.cwd === cwd) };
     },
     'turn.submit': async (params) => {
-      const { sessionId, text, delivery, clientMessageId } = readTurnSubmitParams(params);
+      const { sessionId, text, delivery, clientMessageId, outputSchema } = readTurnSubmitParams(params);
+      assertOutputSchemaCompilable(this.kernel, outputSchema);
       if (delivery === 'steer') {
         const result = await this.kernel.bus.steer(
           this.principal,
@@ -185,7 +205,12 @@ export class ClientConnection {
         );
         return { inputId: result.inputId, delivery: 'steer' as const, disposition: result.disposition };
       }
-      const inputId = await this.kernel.bus.submit(this.principal, sessionId, text);
+      const inputId = await this.kernel.bus.submit(
+        this.principal,
+        sessionId,
+        text,
+        outputSchema === undefined ? {} : { outputSchema },
+      );
       return { inputId, delivery: 'followUp' as const };
     },
     'turn.steer': async (params) => {

@@ -1,4 +1,4 @@
-import { HarnessError, type CallId, type InputId, type JsonValue, type InputMode, type InputSource, type ModelChoice, type ModelDirectory, type SessionApprovalPolicy, type SessionHostOptions, type SpawnHandle, type SessionId, type SessionInfo, type Workspace } from '@unagent/contracts';
+import { HarnessError, type CallId, type InputId, type JsonSchema, type JsonValue, type InputMode, type InputSource, type ModelChoice, type ModelDirectory, type SessionApprovalPolicy, type SessionHostOptions, type SpawnHandle, type SessionId, type SessionInfo, type Workspace } from '@unagent/contracts';
 import { runEmit } from '../host/hooks.ts';
 import type { PluginEventRegistry } from '../host/profile-check.ts';
 import type { Scope } from '../host/scope.ts';
@@ -11,6 +11,7 @@ import { createScriptHost } from '../scripts/host.ts';
 import { latestPolicy, normalizePolicy, sessionApprovalInfo } from '../tools/session-policy.ts';
 import { isWorkflowTurn } from '../scripts/workflow.ts';
 import { runTurn } from './turn.ts';
+import { resolveTurnOutputSchema } from './structured-output.ts';
 import { ModelSwitcher } from './model-switch.ts';
 import { latestPresentation } from './directory.ts';
 import type { PreparedCatalog } from './catalog.ts';
@@ -95,7 +96,7 @@ export class Session {
   /** Sticky tool presentation; restored from the latest `presentation/changed`. */
   private presentationValue: 'native' | 'code' | 'auto';
   /** The model this session runs and the switch to another one; see model-switch.ts. */
-  private readonly modelSwitch: ModelSwitcher;
+  private readonly modelSwitch: ModelSwitcher; /** Session-default output schema, re-supplied by the host on resume. */ private hostOutputSchema?: JsonSchema;
 
   constructor(init: SessionInit) {
     this.init = init;
@@ -299,20 +300,18 @@ export class Session {
     await this.modelSwitch.restore();
   }
 
-  /** Applies ephemeral host model/effort at launch; logged models win on resume. */
-  applyHostControls(host?: SessionHostOptions): Promise<void> { return this.modelSwitch.applyHostOptions(host, this.depth); }
+  /** Applies ephemeral host model/effort/schema at launch; logged models win on resume. */
+  applyHostControls(host?: SessionHostOptions): Promise<void> { this.hostOutputSchema = host?.outputSchema; return this.modelSwitch.applyHostOptions(host, this.depth); }
 
   subscribe(listener: (update: SessionUpdate) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
 
-  async submit(text: string, source: InputSource, mode?: InputMode): Promise<InputId> {
-    this.assertOpen();
-    const inputId = newInputId();
-    await this.log.append({ type: 'input/accepted', inputId, text, source, ...(mode === undefined ? {} : { mode }) });
-    this.enqueue([inputId]);
-    return inputId;
+  async submit(text: string, source: InputSource, mode?: InputMode, options: { outputSchema?: JsonSchema } = {}): Promise<InputId> {
+    this.assertOpen(); const inputId = newInputId();
+    await this.log.append({ type: 'input/accepted', inputId, text, source, ...(mode === undefined ? {} : { mode }), ...(options.outputSchema === undefined ? {} : { outputSchema: options.outputSchema }) });
+    this.enqueue([inputId]); return inputId;
   }
 
   /** Mid-turn steer; routing and durable idempotency live in {@link acceptSteer}. */
@@ -388,6 +387,7 @@ export class Session {
         onCompactProgress: (turnId, progress) => this.publish({ kind: 'compact', turnId, progress }),
         claimSteerBatch: () => this.steers.claim(),
         steerEnvelope: () => this.init.config.steerEnvelope !== false,
+        outputSchema: resolveTurnOutputSchema(this.log.events, inputIds, this.hostOutputSchema),
       }, inputIds);
       this.turnAbort = undefined;
       this.workflowTurn = false;

@@ -18,6 +18,15 @@ const MIGRATIONS: readonly Migration[] = [
       return { ...log, header: { ...log.header, formatVersion: 2 } };
     },
   },
+  {
+    // v3 adds the additive `output/repair` event and optional `outputSchema`
+    // on `input/accepted`. Existing events stay valid as-is, so the migration
+    // only advances the header; projection learns the new event type.
+    from: 2,
+    migrate(log) {
+      return { ...log, header: { ...log.header, formatVersion: 3 } };
+    },
+  },
 ];
 
 export const upgradeLog = (log: LoadedLog, migrations: readonly Migration[] = MIGRATIONS): LoadedLog => {

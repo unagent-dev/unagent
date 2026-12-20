@@ -1,4 +1,7 @@
-import type { ApprovalScope, CommandInfo, CommandResult, CompactProgress, InputId, RequestId, SessionEvent, SessionHostApproval, SessionHostModel, SessionId, SessionInfo, SessionMcpServer, SessionSnapshot, SessionSummary, SessionSystemPrompt, SessionView, AgentRef, AgentStatus, TurnId, UserInputDecision } from '@unagent/contracts';
+import type {
+  ApprovalScope,
+  JsonSchema,
+  CommandInfo, CommandResult, CompactProgress, InputId, RequestId, SessionEvent, SessionHostApproval, SessionHostModel, SessionId, SessionInfo, SessionMcpServer, SessionSnapshot, SessionSummary, SessionSystemPrompt, SessionView, AgentRef, AgentStatus, TurnId, UserInputDecision } from '@unagent/contracts';
 
 export const PROTOCOL_VERSION = 1;
 export const SUPPORTED_VERSIONS: readonly number[] = [1];
@@ -10,6 +13,7 @@ export type Capability =
   | 'session.options'
   | 'session.hostControls'
   | 'turn.steer'
+  | 'turn.outputSchema'
   | 'session.steer'
   | 'approval.multi-client'
   | 'user-input'
@@ -127,6 +131,7 @@ export interface Methods {
       disabledTools?: string[];
       model?: SessionHostModel;
       reasoningEffort?: string;
+      outputSchema?: JsonSchema;
     };
     result: AttachResult;
   };
@@ -142,6 +147,7 @@ export interface Methods {
       disabledTools?: string[];
       model?: SessionHostModel;
       reasoningEffort?: string;
+      outputSchema?: JsonSchema;
     };
     result: AttachResult;
   };
@@ -161,6 +167,7 @@ export interface Methods {
       text: string;
       delivery?: TurnDelivery;
       clientMessageId?: string;
+      outputSchema?: JsonSchema;
     };
     result: {
       inputId: InputId;

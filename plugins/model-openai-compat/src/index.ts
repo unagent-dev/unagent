@@ -19,6 +19,8 @@ export interface ModelOpenAiCompatConfig {
   reasoningEffort: string | null;
   /** DeepSeek's server web search and URL reading (free; model tokens only). Only api.deepseek.com accepts it. */
   webSearch: boolean;
+  /** Native structured-output mode for turns carrying outputSchema. */
+  structuredOutput: 'json_object' | 'json_schema' | 'none';
 }
 
 const readThinking = (config: Record<string, unknown>): ModelOpenAiCompatConfig['thinking'] => {
@@ -33,6 +35,14 @@ const readEffort = (config: Record<string, unknown>): string | null => {
   const value = config.reasoningEffort ?? null;
   if (value !== null && (typeof value !== 'string' || value === '')) {
     throw new HarnessError('config_invalid', 'model-openai-compat: "reasoningEffort" must be a non-empty string');
+  }
+  return value;
+};
+
+const readStructuredOutput = (config: Record<string, unknown>): ModelOpenAiCompatConfig['structuredOutput'] => {
+  const value = config.structuredOutput ?? 'json_object';
+  if (value !== 'json_object' && value !== 'json_schema' && value !== 'none') {
+    throw new HarnessError('config_invalid', 'model-openai-compat: "structuredOutput" must be "json_object", "json_schema" or "none"');
   }
   return value;
 };
@@ -72,6 +82,7 @@ export const modelOpenAiCompat = definePlugin<ModelOpenAiCompatConfig>({
       thinking: readThinking(config),
       reasoningEffort: readEffort(config),
       webSearch: config.webSearch === true,
+      structuredOutput: readStructuredOutput(config),
     };
   },
   apply(ctx, config) {
@@ -79,7 +90,7 @@ export const modelOpenAiCompat = definePlugin<ModelOpenAiCompatConfig>({
     if (config.apiKeyEnv !== null && (apiKey === undefined || apiKey === '')) {
       throw new HarnessError('config_invalid', `model-openai-compat: environment variable ${config.apiKeyEnv} is not set`);
     }
-    const { baseUrl, model, headers, includeUsage, thinking, reasoningEffort, webSearch } = config;
-    ctx.provide('model', new OpenAiCompatProvider({ baseUrl, model, headers, includeUsage, apiKey, thinking, reasoningEffort, webSearch }));
+    const { baseUrl, model, headers, includeUsage, thinking, reasoningEffort, webSearch, structuredOutput } = config;
+    ctx.provide('model', new OpenAiCompatProvider({ baseUrl, model, headers, includeUsage, apiKey, thinking, reasoningEffort, webSearch, structuredOutput }));
   },
 });
