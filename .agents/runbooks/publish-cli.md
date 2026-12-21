@@ -23,8 +23,9 @@ workflows:
 | --- | --- | --- | --- |
 | Push to `main` / open PR (`ci.yml`) | No | No | No |
 | Push tag `vX.Y.Z` (`release.yml`) | Yes | Yes → `latest` | Yes |
+| Push prerelease tag `vX.Y.Z-alpha.n` / `-beta.n` / `-rc.n` | Yes | Yes → matching `alpha`/`beta`/`rc` dist-tag | Yes (marked prerelease) |
 | Actions **Release CLI → Run workflow**, `publish` unticked | Yes + `cli-tarball` artifact | No | No |
-| `workflow_dispatch` with `publish=true` | Yes | Yes → chosen `beta`/`latest` | No |
+| `workflow_dispatch` with `publish=true` | Yes | Yes → chosen `alpha`/`beta`/`latest` | No |
 
 ### Recommended release: bump version, then push a `v*` tag
 
@@ -45,6 +46,41 @@ git push origin v0.1.2
 The tag run publishes `@unagent/cli@0.1.2` to `latest` and creates a
 GitHub Release with the tarball attached.
 
+### Prereleases: alpha / beta / rc
+
+npm prerelease versions must carry a semver prerelease suffix and must be
+published to a non-`latest` dist-tag, or `npm install @unagent/cli` would
+install the prerelease for everyone. The workflow derives the dist-tag from the
+version in `packages/cli/package.json` (and the matching tag):
+
+- `0.3.0-alpha.1` / tag `v0.3.0-alpha.1` → npm tag `alpha`, GitHub prerelease.
+- `0.3.0-beta.2` / tag `v0.3.0-beta.2` → npm tag `beta`, GitHub prerelease.
+- `0.3.0-rc.1` / tag `v0.3.0-rc.1` → npm tag `rc`, GitHub prerelease.
+- A plain `0.3.0` / `v0.3.0` → `latest` and a normal Release.
+
+Cut a prerelease exactly like a stable release, but with the suffix:
+
+```sh
+# edit packages/cli/package.json: "version": "0.3.0-alpha.1"
+git add packages/cli/package.json
+git commit -m "chore(release): v0.3.0-alpha.1"
+git push origin main
+git tag -a v0.3.0-alpha.1 -m "Release v0.3.0-alpha.1"
+git push origin v0.3.0-alpha.1
+```
+
+Install/try a prerelease explicitly:
+
+```sh
+npm install -g @unagent/cli@alpha   # or @beta / @0.3.0-alpha.1
+```
+
+Promote a tested prerelease to stable by bumping to the plain version
+(`0.3.0`), tagging `v0.3.0`, and letting the normal flow publish `latest`.
+The TUI/daemon version gate compares the baked version string for inequality,
+so prerelease builds restart a mismatched daemon once; there is no semver
+ordering edge. The old stale `beta` tag (0.1.0) moves on the next beta.
+
 ### Dry run: build and aggregate only (no npm)
 
 ```sh
@@ -60,9 +96,13 @@ unticked. The run uploads a `cli-tarball` artifact and changes nothing on npm.
 gh workflow run release.yml --ref main -f publish=true -f tag=beta
 ```
 
-`tag` is `beta` (default) or `latest`. A dispatch publish does not create a
-GitHub Release; only a `v*` tag does. The repository secret `NPM_TOKEN`
-(granular token with publish scope for `@unagent`) must be set.
+`tag` is `alpha`, `beta` (default) or `latest`. A dispatch publish does not
+create a GitHub Release; only a `v*` tag does. The version in
+`packages/cli/package.json` must already be a prerelease (e.g.
+`0.3.0-beta.1`) for an `alpha`/`beta` channel, because npm rejects
+republishing an existing version and a stable version should not be parked on a
+prerelease tag. The repository secret `NPM_TOKEN` (granular token with publish
+scope for `@unagent`) must be set.
 
 ## Preconditions
 

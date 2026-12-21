@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: npm dist-tag to publish
+        description: npm dist-tag to publish (use alpha/beta for prerelease package versions)
         type: choice
-        options: [beta, latest]
+        options: [alpha, beta, latest]
         default: beta
       publish:
         description: Publish the fat tarball to npm (otherwise build + upload only)
@@ -154,9 +154,22 @@ jobs:
         shell: bash
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+            tag="${{ inputs.tag }}"
           else
-            echo "tag=latest" >> "$GITHUB_OUTPUT"
+            # Tag pushes derive the channel from the semver prerelease token so
+            # v0.3.0-alpha.1 -> alpha, v0.3.0-beta.2 -> beta, v0.3.0 -> latest.
+            version=$(node -p "require('./packages/cli/package.json').version")
+            if [[ "$version" =~ -([A-Za-z]+)(\.|$) ]]; then
+              tag="${BASH_REMATCH[1]}"
+            else
+              tag="latest"
+            fi
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [ "$tag" = "latest" ]; then
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
           fi
       - name: Publish to npm
         shell: bash
@@ -175,4 +188,8 @@ jobs:
         run: |
           mapfile -t tgzs < <(find "$GITHUB_WORKSPACE/dist-npm" -type f -name '*.tgz')
           test "${#tgzs[@]}" -gt 0
-          gh release create "${GITHUB_REF_NAME}" "${tgzs[@]}" --title "${GITHUB_REF_NAME}" --generate-notes
+          prerelease_flag=""
+          if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
+            prerelease_flag="--prerelease"
+          fi
+          gh release create "${GITHUB_REF_NAME}" "${tgzs[@]}" --title "${GITHUB_REF_NAME}" --generate-notes $prerelease_flag
