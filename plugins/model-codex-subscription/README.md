@@ -29,6 +29,15 @@ name = "codex"
 Then `unagent`/`pnpm tui` can switch to `codex` via `/model`. No `api_key` is
 needed.
 
+## All models / discovery
+
+When a `model-codex-subscription` entry is configured, the daemon also registers a
+`modelSource` that calls `/codex/models` and lists every model the ChatGPT account can
+access (e.g. `gpt-5.6-sol`, `gpt-6-sol`, `gpt-6-luna`). They appear in `/model` and are
+refreshed when the list is reopened; names are normalized to dashes (`gpt-5.6-sol` →
+`gpt-5-6-sol`) while the original slug is sent on the wire. Discovery fails soft (an
+expired/offline subscription yields no extra entries and never blocks startup).
+
 ## Optional keys
 
 - `auth_file`: explicit path to `auth.json` (defaults to `$CODEX_HOME/auth.json` or `~/.codex/auth.json`).

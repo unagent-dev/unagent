@@ -17,7 +17,7 @@ import { pluginRunnerNode } from '@unagent/plugin-plugin-runner-node';
 import { pluginStoreLocal } from '@unagent/plugin-plugin-store-local';
 import { promptDefault } from '@unagent/plugin-prompt-default';
 import { modelAnthropic } from '@unagent/plugin-model-anthropic';
-import { modelCodexSubscription } from '@unagent/plugin-model-codex-subscription';
+import { codexModelSource, modelCodexSubscription } from '@unagent/plugin-model-codex-subscription';
 import { modelOpenAiCompat } from '@unagent/plugin-model-openai-compat';
 import { storeJsonl } from '@unagent/plugin-store-jsonl';
 import { multiagentDefault } from '@unagent/plugin-multiagent-default';
@@ -124,7 +124,7 @@ export const discoveryPluginEntries = (dataDir: string, settings: Settings): Plu
   const wanted = selectedModel(settings).plugin;
   const providers = (settings.providers ?? []).filter((entry) => entry.discover && entry.plugin === wanted);
   if (providers.length === 0) return [];
-  return [{
+  const entries: PluginEntry[] = [{
     plugin: modelSourceHttp,
     config: {
       home: dataDir,
@@ -143,6 +143,21 @@ export const discoveryPluginEntries = (dataDir: string, settings: Settings): Plu
       })),
     },
   }];
+
+  // A configured Codex subscription entry contributes its full account catalog
+  // to /model via the same ModelSource discovery extension point.
+  const codex = (settings.models ?? []).find((entry) => entry.plugin === 'model-codex-subscription');
+  if (codex) {
+    const cfg = codex.config as Record<string, unknown>;
+    entries.push({
+      plugin: codexModelSource as unknown as PluginDefinition<unknown>,
+      config: {
+        ...(typeof cfg.authFile === 'string' ? { authFile: cfg.authFile } : {}),
+        ...(typeof cfg.baseUrl === 'string' ? { baseUrl: cfg.baseUrl } : {}),
+      },
+    });
+  }
+  return entries;
 };
 
 /** Map daemon [memory] settings into the memory-local plugin's strict config. */
