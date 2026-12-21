@@ -51,7 +51,7 @@ Workspace naming: directory `plugins/<kebab-name>` → package `@unagent/plugin-
 | `plugins/loop-default` | `agentLoop` service: turn loop, step/parallel-tool config. |
 | `plugins/multiagent-default` | `multiagent` service, subagent catalog, team/task/channel tools (`src/agents.ts`, `src/team-tools.ts`) and detached background-task tools (`src/background-tools.ts`; `subagent`/`start_agent` take `background: true`). |
 | `plugins/validator-ajv` | `validator` service, JSON-schema validation via `ajv`. |
-| `plugins/tools-fs` | File tools: `read_file` (UTF-8 text plus image-aware PNG/JPEG/WebP/GIF visual blocks), `write_file`, `edit_file`, `list_dir`, `glob`, `grep` (`src/tools.ts`). Binary reads use optional `FsCapability.readBytes`; images are stored via `ExecContext.storeImage`. |
+| `plugins/tools-fs` | File tools: `read_file` (UTF-8 text plus image-aware PNG/JPEG/WebP/GIF visual blocks). Known image extensions route straight to magic-byte verification; generic/binary extensions and extensionless files (e.g. Feishu's `image-<hash>-image.bin`) are probed by magic bytes and attached as images when they match, otherwise decoded as text. `write_file`, `edit_file`, `list_dir`, `glob`, `grep` (`src/tools.ts`). Binary reads use optional `FsCapability.readBytes`; images are stored via `ExecContext.storeImage`. |
 | `plugins/tools-shell` | `shell` plus background `shell_output` / `shell_kill`; timeout config. |
 | `plugins/tools-web` | Public web page fetch/HTML-to-text (`src/fetch.ts`, `src/html.ts`). |
 | `plugins/tools-plan` | `update_plan` per-agent checklist; minimal definePlugin example. |

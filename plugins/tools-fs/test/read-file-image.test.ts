@@ -103,14 +103,27 @@ describe('read_file images with real workspace-local fs', () => {
     expect(harness.stored).toHaveLength(0);
   });
 
-  it('treats image bytes with a non-image extension as text', async () => {
+  it('sniffs image bytes behind a generic .bin extension (Feishu image cache)', async () => {
     const harness = await makeHarness();
     cleanup.push(harness.dir);
-    await writeFile(join(harness.dir, 'photo.bin'), PNG_1X1);
+    await writeFile(join(harness.dir, 'image-abc-image.bin'), PNG_1X1);
 
-    const result = await runRead(harness.ctx, 'photo.bin');
+    const result = await runRead(harness.ctx, 'image-abc-image.bin');
     expect(result.status).toBe('ok');
-    if (result.status === 'ok') expect(result.images).toBeUndefined();
+    if (result.status !== 'ok') throw new Error('expected ok');
+    expect(result.images).toHaveLength(1);
+    expect(result.images?.[0]).toMatchObject({ kind: 'image', mediaType: 'image/png' });
+    expect(harness.stored[0]?.mediaType).toBe('image/png');
+  });
+
+  it('keeps a non-image generic .bin file on the text path', async () => {
+    const harness = await makeHarness();
+    cleanup.push(harness.dir);
+    await writeFile(join(harness.dir, 'data.bin'), 'plain binary-ish text');
+
+    const result = await runRead(harness.ctx, 'data.bin');
+    expect(result).toEqual({ status: 'ok', output: 'plain binary-ish text' });
+    expect(harness.stored).toHaveLength(0);
   });
 
   it('fails clearly when the workspace lacks readBytes', async () => {
