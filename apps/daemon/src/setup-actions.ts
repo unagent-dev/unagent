@@ -6,6 +6,14 @@ import type { SetupDraft, SetupSaveResult, SetupTestResult } from '@unagent/prot
 import { stringify } from 'smol-toml';
 import { parseSettings } from './settings.ts';
 import { SETTINGS_REFERENCE_TEMPLATE } from './settings-reference.ts';
+import {
+  quoteTomlString,
+  removeTable,
+  removeTableKey,
+  setSelectedModelInline,
+  setTableKey,
+} from './toml-edit.ts';
+import { renderSelectedModel } from './settings-write.ts';
 import { PLACEHOLDER_KEY } from './model-settings.ts';
 import {
   asRecord,
@@ -166,6 +174,48 @@ const applySelectionShape = (root: Record<string, unknown>, draft: SetupDraft, c
   root.selected_model = 'setup';
 };
 
+const applyCredentialSurgically = (
+  text: string,
+  table: readonly string[],
+  credential: ResolvedCredential,
+): string => {
+  let out = text;
+  if (credential.apiKeyEnv !== undefined) {
+    out = removeTableKey(out, table, 'api_key');
+    out = setTableKey(out, table, 'api_key_env', quoteTomlString(credential.apiKeyEnv));
+  } else if (credential.apiKey !== undefined) {
+    out = removeTableKey(out, table, 'api_key_env');
+    out = setTableKey(out, table, 'api_key', quoteTomlString(credential.apiKey));
+  }
+  return out;
+};
+
+/**
+ * Comment-preserving counterpart of applySelectionShape for an existing,
+ * parseable settings file: touch only the wizard-owned tables/keys and the
+ * selected_model selection, leaving every operator comment and other table
+ * byte-for-byte intact.
+ */
+const applySetupSurgically = (
+  text: string,
+  draft: ReturnType<typeof parseSetupDraft>,
+  credential: ResolvedCredential,
+): string => {
+  let out = removeTable(text, ['model']);
+  if (draft.kind === 'provider') {
+    out = removeTable(out, ['models', 'setup']);
+    out = setTableKey(out, ['providers', 'setup'], 'base_url', quoteTomlString(draft.baseUrl));
+    out = applyCredentialSurgically(out, ['providers', 'setup'], credential);
+    out = renderSelectedModel(out, { provider: 'setup', model: draft.model });
+    return out;
+  }
+  out = removeTable(out, ['providers', 'setup']);
+  out = setTableKey(out, ['models', 'setup'], 'base_url', quoteTomlString(draft.baseUrl));
+  out = setTableKey(out, ['models', 'setup'], 'model', quoteTomlString(draft.model));
+  out = applyCredentialSurgically(out, ['models', 'setup'], credential);
+  return setSelectedModelInline(out, 'setup');
+};
+
 /** Structured TOML update: replaces only the wizard-owned selection and preserves other tables. */
 export const saveSetupDraft = async (file: string, rawDraft: unknown): Promise<SetupSaveResult> => {
   const draft = parseSetupDraft(rawDraft);
@@ -174,14 +224,27 @@ export const saveSetupDraft = async (file: string, rawDraft: unknown): Promise<S
 
   await mkdir(dirname(file), { recursive: true, mode: 0o700 });
   const text = (await readSettingsText(file)) ?? '';
+  // Parse first: invalid TOML must reject before any write (the test suite
+  // asserts the original bytes are untouched).
   const root = parseTomlRoot(text, file);
-  // The wizard owns the active selection. Remove the legacy [model] table so
-  // its placeholder or stale credentials cannot make parseSettings reject the file.
-  delete root.model;
 
-  applySelectionShape(root, draft, credential);
-
-  const nextText = withReferenceManual(stringify(root));
+  let nextText: string;
+  if (text.trim() === '') {
+    // Brand-new file: build the live selection and the canonical reference.
+    // The wizard owns the active selection; drop the legacy [model] table so
+    // its placeholder/stale credentials cannot make parseSettings reject it.
+    delete root.model;
+    applySelectionShape(root, draft, credential);
+    nextText = withReferenceManual(stringify(root));
+  } else {
+    // Existing file: edit only the wizard-owned lines/tables so operator
+    // comments and unrelated configuration survive. Append the canonical
+    // manual only when the file does not already carry one.
+    nextText = applySetupSurgically(text, draft, credential);
+    if (!nextText.includes(SETUP_MANUAL_HEADING)) {
+      nextText = withReferenceManual(nextText);
+    }
+  }
   // Validate the exact bytes that will be renamed into place so an invalid
   // preserved section never leaves a half-configured file.
   parseSettings(file, nextText, process.env);

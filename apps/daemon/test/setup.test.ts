@@ -96,6 +96,18 @@ describe('setup draft persistence', () => {
     expect(parseSettings(file, text).selectedModel).toBe('setup');
   });
 
+  it('preserves operator comments when saving over an existing file', async () => {
+    const dir = await makeHome();
+    const file = join(dir, 'settings.toml');
+    await writeFile(file, '# keep this comment\n[approval]\nmode = "ask"\n', { mode: 0o600 });
+    await saveSetupDraft(file, draft());
+    const text = await readFile(file, 'utf8');
+    expect(text).toContain('# keep this comment');
+    expect(text).toContain('[approval]');
+    expect(text).toContain('[models.setup]');
+    expect(parseSettings(file, text).selectedModel).toBe('setup');
+  });
+
   it('writes env credentials and never stores an inline key in status', async () => {
     const dir = await makeHome();
     const file = join(dir, 'settings.toml');
