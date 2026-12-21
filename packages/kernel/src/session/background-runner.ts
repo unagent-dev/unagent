@@ -66,7 +66,10 @@ export class BackgroundTaskRunner {
     let plan: ChildPlan;
     try {
       const names = this.port.usedTeamNames(slot.root);
-      plan = await this.plan(parent, kind, spec, args, names, (name) => names.add(name));
+      plan = {
+        ...(await this.plan(parent, kind, spec, args, names, (name) => names.add(name))),
+        background: true,
+      };
       const controller = new AbortController();
       const { child, first } = await this.port.launchBackground(parent, callId, plan, controller.signal, slot.release);
       const record = this.registry.begin(parent.id, child.id, plan.name, controller);

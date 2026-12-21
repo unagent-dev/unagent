@@ -340,6 +340,8 @@ fn draw_agent_panel(frame: &mut Frame, app: &App, area: Rect) {
         } else {
             " [subagent]"
         };
+        let background = reference.get("background").and_then(Value::as_bool) == Some(true);
+        let bg_tag = if background { " [bg]" } else { "" };
         let viewing = if viewing_id.as_deref() == Some(id) {
             "  (viewing)"
         } else {
@@ -375,12 +377,12 @@ fn draw_agent_panel(frame: &mut Frame, app: &App, area: Rect) {
             format!("{status} · {activity}")
         };
         let name = truncate_to_width(name, 28);
-        let prefix = format!("  {indent}● {name}{badge}{viewing}  ");
+        let prefix = format!("  {indent}● {name}{badge}{bg_tag}{viewing}  ");
         let detail_width = width.saturating_sub(UnicodeWidthStr::width(prefix.as_str()));
         let detail = truncate_to_width(&detail, detail_width.max(8));
 
         if selected {
-            let text = format!("❯ {indent}● {name}{badge}{viewing}  {detail}");
+            let text = format!("❯ {indent}● {name}{badge}{bg_tag}{viewing}  {detail}");
             lines.push(selected_panel_line(&text, width, Color::Blue));
             if let Some(task) = agent.pointer("/progress/task").and_then(Value::as_str) {
                 let task = if task.trim().is_empty() { "…" } else { task };
@@ -404,6 +406,12 @@ fn draw_agent_panel(frame: &mut Frame, app: &App, area: Rect) {
                     },
                 ),
             ];
+            if background {
+                spans.push(Span::styled(
+                    " [bg]",
+                    Style::default().fg(Color::Rgb(34, 211, 238)).bold(),
+                ));
+            }
             if !viewing.is_empty() {
                 spans.push(Span::styled(viewing, Style::default().green()));
             }
@@ -592,6 +600,12 @@ fn draw_agent_strip(frame: &mut Frame, app: &App, area: Rect) {
             spans.push(Span::styled(" │ ", Style::default().dark_gray()));
         }
         spans.push(Span::styled(name.to_string(), Style::default().bold()));
+        if reference.get("background").and_then(Value::as_bool) == Some(true) {
+            spans.push(Span::styled(
+                " bg",
+                Style::default().fg(Color::Rgb(34, 211, 238)).bold(),
+            ));
+        }
         if let Some(tool) = active_tool {
             spans.push(Span::styled(
                 format!(" ⏺ {tool}"),
@@ -3159,6 +3173,63 @@ mod tests {
         }));
         assert_eq!(app.agents.len(), 1);
         assert!(app.agent_history.is_none());
+    }
+
+    #[test]
+    fn agent_panel_marks_background_agents_with_bg_badge() {
+        use ratatui::{backend::TestBackend, Terminal};
+        use serde_json::json;
+
+        use crate::model::App;
+
+        let (writer, _peer) = crate::transport::test_pair().expect("unix socket pair");
+        let attach = json!({
+            "sessionId": "root",
+            "subagents": [
+                {
+                    "subagent": {
+                        "sessionId": "child-bg",
+                        "name": "runner",
+                        "depth": 1,
+                        "parentId": "root",
+                        "kind": "subagent",
+                        "background": true
+                    },
+                    "state": "running",
+                    "progress": { "running": true }
+                },
+                {
+                    "subagent": {
+                        "sessionId": "child-fg",
+                        "name": "helper",
+                        "depth": 1,
+                        "parentId": "root",
+                        "kind": "subagent"
+                    },
+                    "state": "idle"
+                }
+            ]
+        });
+        let mut app = App::new("/tmp".to_string(), writer, attach);
+        app.open_agent_picker();
+
+        let mut terminal = Terminal::new(TestBackend::new(140, 40)).expect("terminal");
+        terminal
+            .draw(|frame| super::draw(frame, &mut app))
+            .expect("draw");
+        let buffer_text = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(buffer_text.contains("runner"));
+        assert!(
+            buffer_text.contains("[bg]"),
+            "background badge missing: {buffer_text}"
+        );
+        assert_eq!(buffer_text.matches("[bg]").count(), 1);
     }
 
     #[test]

@@ -34,6 +34,7 @@ interface Lineage {
   depth: number;
   tools?: string[];
   kind?: AgentKind;
+  background?: boolean;
   /** Catalog entries it runs with, resolved: its launcher's for a subagent, its own for an agent; null is the default profile. */
   composition?: Composition | null;
 }
@@ -133,7 +134,7 @@ export class SessionManager {
   /** Creates and starts a child session for a subagent call. See .agents/domains/kernel-runtime/index.md (agent tree). */
   private async openChild(parent: Session, callId: CallId, plan: ChildPlan): Promise<Session> {
     const child = await this.open(plan.cwd, plan.kind, {
-      parent: { sessionId: parent.id, callId }, name: plan.name, depth: plan.depth, tools: plan.tools, kind: plan.kind, composition: plan.composition,
+      parent: { sessionId: parent.id, callId }, name: plan.name, depth: plan.depth, tools: plan.tools, kind: plan.kind, background: plan.background, composition: plan.composition,
     }, parent.runtimeConfig);
     await child.inheritApprovalPolicy(parent.approvalPolicy());
     // A child starts with what its launcher loaded; later changes on either side stay their own.
@@ -162,9 +163,7 @@ export class SessionManager {
     });
     if (lineage.parent !== undefined && lineage.name !== undefined) {
       const label = lineage.composition?.label ?? '';
-      this.tree.register(session, {
-        sessionId: id, name: lineage.name, depth: lineage.depth, parentId: lineage.parent.sessionId, kind: lineage.kind ?? 'subagent', ...(label === '' ? {} : { label }),
-      });
+      this.tree.register(session, { sessionId: id, name: lineage.name, depth: lineage.depth, parentId: lineage.parent.sessionId, kind: lineage.kind ?? 'subagent', ...(lineage.background === true ? { background: true } : {}), ...(label === '' ? {} : { label }) });
     }
     // Apply host model/effort after session/created so the created event stays first.
     await session.applyHostControls(host);

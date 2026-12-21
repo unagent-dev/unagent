@@ -78,6 +78,8 @@ export interface AgentRef {
   label?: string;
   /** Optional so older daemons still parse; absent means subagent. */
   kind?: AgentKind;
+  /** True for a detached background task; optional so older daemons omit it. */
+  background?: boolean;
 }
 
 /** A live subagent below an attached session, sent on attach so a client can show pending approvals. */

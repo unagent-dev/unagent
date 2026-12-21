@@ -20,6 +20,8 @@ export interface ChildPlan {
   cwd: string;
   depth: number;
   kind: AgentKind;
+  /** True when launched detached as a background task. */
+  background?: boolean;
   /** Catalog entries the child runs with: its launcher's for a subagent, its own for an agent; null is the default profile. */
   composition: Composition | null;
 }

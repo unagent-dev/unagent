@@ -67,6 +67,22 @@ blobs; the JSONL event keeps metadata/locator only. Feature capability is
 the TUI shows an upgrade hint. Logic is in `apps/tui-rs/src/attachments.rs`
 with unit tests; payload construction is pure/testable.
 
+## Agent panel and background agents
+
+The agent panel/picker (`draw_agent_panel`, compact `draw_agent_strip`
+when short) renders `App.agents`, which comes from attach `subagents` and
+`agent.changed` notifications. Each row reads the shared `AgentRef`
+(`reference = agent.subagent.unwrap_or(agent)`); `kind` selects the
+subagents/agents tab and the `[subagent]`/`[agent]` badge. Detached
+background tasks (`start_agent`/`subagent` with `background: true`) are
+ordinary tree nodes, so they appear in the same panel: the kernel marks their
+`AgentRef.background = true` (propagated from the background runner's
+`ChildPlan` through `manager.open`), and the TUI adds a cyan `[bg]` tag in
+the panel row and a ` bg` marker in the compact strip. There is no separate
+background command or panel; output is read through the normal agent history
+view. Rendering is covered by
+`ui::tests::agent_panel_marks_background_agents_with_bg_badge`.
+
 ## Non-obvious rules
 
 - Single hardware cursor. Do not draw a custom block caret in the buffer and

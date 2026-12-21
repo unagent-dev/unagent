@@ -109,6 +109,11 @@ describe('background agents', () => {
     expect(records).toHaveLength(1);
     expect(records[0]).toMatchObject({ id: 'bg-1', agentName: 'slow', status: 'running' });
 
+    // The detached child is still in the shared agent tree, marked for the TUI badge.
+    const refs = k.sessions.tree.descendants(parent.id);
+    expect(refs).toHaveLength(1);
+    expect(refs[0]).toMatchObject({ name: 'slow', background: true });
+
     const handle = k.sessions.tree.handle(parent, 'c9' as never, new AbortController().signal);
     expect(handle.backgroundTasks()).toEqual([
       expect.objectContaining({ id: 'bg-1', name: 'slow', status: 'running', hasResult: false }),
