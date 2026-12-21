@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { discoveryPluginEntries } from '../src/profile.ts';
-import { parseSettings, type Settings } from '../src/settings.ts';
+import { loadSettings, parseSettings, type Settings } from '../src/settings.ts';
 
 const dirs: string[] = [];
 const oldCodexHome = process.env.CODEX_HOME;
@@ -32,6 +32,26 @@ describe('codex auto-discovery', () => {
     expect(parsed.selectedModel).toBe('gpt-5-6-sol');
     expect((parsed.providers ?? []).some((p) => p.name === 'codex' && p.plugin === 'model-codex-subscription' && p.discover === false)).toBe(true);
     expect(parsed.models.some((m) => m.name === 'gpt-5-6-sol' && m.plugin === 'model-codex-subscription')).toBe(true);
+  });
+
+  it('auto-selects a default codex model for a pristine first-run template', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'codex-pristine-')); dirs.push(dir);
+    await writeFile(join(dir, 'auth.json'), JSON.stringify({ tokens: { access_token: 'x', refresh_token: 'r' } }));
+    process.env.CODEX_HOME = dir;
+    const parsed = parseSettings('/tmp/settings.toml', '# only comments\n', process.env);
+    expect(parsed.selectedModel).toBe('gpt-5-6-sol');
+    expect(parsed.models.some((m) => m.name === 'gpt-5-6-sol' && m.plugin === 'model-codex-subscription')).toBe(true);
+  });
+
+  it('loadSettings skips setup for a fresh install with codex login', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'codex-home-')); dirs.push(home);
+    await writeFile(join(home, 'auth.json'), JSON.stringify({ tokens: { access_token: 'x', refresh_token: 'r' } }));
+    process.env.CODEX_HOME = home;
+    const root = await mkdtemp(join(tmpdir(), 'unagent-fresh-')); dirs.push(root);
+    const result = await loadSettings(join(root, 'settings.toml'));
+    expect(result.status).toBe('loaded');
+    if (result.status !== 'loaded') throw new Error('expected loaded');
+    expect(result.settings.selectedModel).toBe('gpt-5-6-sol');
   });
 
   it('omits the codex source without a login file', async () => {

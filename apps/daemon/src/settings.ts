@@ -3,7 +3,8 @@ import { dirname, join } from 'node:path';
 import { HarnessError, isHarnessError } from '@unagent/contracts';
 import { resolveApprovalConfig, type ApprovalClientConfig } from '@unagent/plugin-approval-client';
 import { TomlError, parse } from 'smol-toml';
-import { injectAutoCodexProvider } from './codex-provider.ts';
+import { hasCodexLogin, injectAutoCodexProvider } from './codex-provider.ts';
+import { allowAllRootWarning } from './root-warning.ts';
 import { BUILTIN_PLUGINS } from './profile.ts';
 import { readAgentExtras, rejectOldSubagents, type AgentExtras } from './agent-settings.ts';
 import { readMcpServers, type McpServerEntry } from './mcp-settings.ts';
@@ -329,13 +330,7 @@ const createSettings = async (file: string): Promise<{ converted: string | null 
   return { converted: values === null ? null : legacyFile };
 };
 
-/** Advisory warning when allow-all runs as root (Claude Code refuses this outright; we warn and confirm in the TUI). */
-export const allowAllRootWarning = (uid: number | undefined, mode: string): string | null => {
-  if (mode === 'allow-all' && uid === 0) {
-    return 'running as root with approval.mode "allow-all": the agent has unrestricted root access; prefer a non-root user or an isolated container/VM';
-  }
-  return null;
-};
+export { allowAllRootWarning } from './root-warning.ts';
 
 /**
  * Reads settings.toml. When it does not exist, converts an earlier
@@ -347,7 +342,11 @@ export const loadSettings = async (file: string): Promise<LoadResult> => {
   let text = await readIfExists(file);
   if (text === null) {
     const { converted } = await createSettings(file);
-    if (converted === null) return { status: 'created', file };
+    // A local codex login lets a brand-new install skip setup and start on a default model.
+    if (converted === null) {
+      if (!hasCodexLogin()) return { status: 'created', file };
+      return { status: 'loaded', settings: parseSettings(file, await readFile(file, 'utf8')), warnings };
+    }
     warnings.push(`converted ${converted} to ${file}; settings.json is no longer read and can be deleted`);
     text = await readFile(file, 'utf8');
   }

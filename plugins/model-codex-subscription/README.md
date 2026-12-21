@@ -22,7 +22,9 @@ Just run `codex login` once. If a Codex login exists (`$CODEX_HOME/auth.json` or
 daemon automatically registers the provider and a `modelSource` that calls
 `/codex/models`, so every model the ChatGPT account can access (e.g. `gpt-5.6-sol`,
 `gpt-6-sol`, `gpt-6-luna`) appears in `/model` and runs on subscription quota. No
-`settings.toml` edit and no `api_key` are needed. Names are normalized to dashes
+`settings.toml` edit and no `api_key` are needed; even a brand-new install skips the
+first-run setup wizard and starts on a default Codex model (switch any time in
+`/model`). Names are normalized to dashes
 (`gpt-5.6-sol` → `gpt-5-6-sol`) while the original slug is sent on the wire. A chosen
 model is persisted as a virtual `provider = "codex"` + model id and resolves on restart.
 Discovery fails soft (expired/offline auth yields no entries and never blocks startup);
