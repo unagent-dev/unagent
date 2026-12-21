@@ -14,6 +14,7 @@ import {
   setTableKey,
 } from './toml-edit.ts';
 import { renderSelectedModel } from './settings-write.ts';
+import { applyFirstRunFeatureConfig } from './first-run-defaults.ts';
 import { PLACEHOLDER_KEY } from './model-settings.ts';
 import {
   asRecord,
@@ -229,12 +230,17 @@ export const saveSetupDraft = async (file: string, rawDraft: unknown): Promise<S
   const root = parseTomlRoot(text, file);
 
   let nextText: string;
-  if (text.trim() === '') {
+  // A missing file or the pristine all-comment reference template has no active
+  // configuration: generate the live selection plus first-run feature defaults
+  // (memory auto/on, approval ask) and the canonical manual exactly once.
+  const hasActiveConfig = Object.keys(root).length > 0;
+  if (text.trim() === '' || !hasActiveConfig) {
     // Brand-new file: build the live selection and the canonical reference.
     // The wizard owns the active selection; drop the legacy [model] table so
     // its placeholder/stale credentials cannot make parseSettings reject it.
     delete root.model;
     applySelectionShape(root, draft, credential);
+    applyFirstRunFeatureConfig(root);
     nextText = withReferenceManual(stringify(root));
   } else {
     // Existing file: edit only the wizard-owned lines/tables so operator
