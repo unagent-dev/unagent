@@ -4,7 +4,7 @@ import { DEFAULT_CODEX_CLIENT_VERSION, listCodexModels } from './codex-models.ts
 import { CodexSubscriptionProvider } from './provider.ts';
 
 export { CodexSubscriptionProvider } from './provider.ts';
-export { resolveCodexAuth, defaultCodexAuthPath, CODEX_CLIENT_ID } from './codex-auth.ts';
+export { resolveCodexAuth, defaultCodexAuthPath, CODEX_CLIENT_ID, CODEX_DEFAULT_BASE_URL } from './codex-auth.ts';
 export { buildCodexBody } from './codex-messages.ts';
 export { mapCodexEvent, createCodexStreamState, closingEvents } from './codex-sse.ts';
 export { listCodexModels } from './codex-models.ts';

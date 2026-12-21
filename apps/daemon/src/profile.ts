@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -17,7 +18,7 @@ import { pluginRunnerNode } from '@unagent/plugin-plugin-runner-node';
 import { pluginStoreLocal } from '@unagent/plugin-plugin-store-local';
 import { promptDefault } from '@unagent/plugin-prompt-default';
 import { modelAnthropic } from '@unagent/plugin-model-anthropic';
-import { codexModelSource, modelCodexSubscription } from '@unagent/plugin-model-codex-subscription';
+import { codexModelSource, defaultCodexAuthPath, modelCodexSubscription } from '@unagent/plugin-model-codex-subscription';
 import { modelOpenAiCompat } from '@unagent/plugin-model-openai-compat';
 import { storeJsonl } from '@unagent/plugin-store-jsonl';
 import { multiagentDefault } from '@unagent/plugin-multiagent-default';
@@ -123,8 +124,8 @@ export const discoveryPluginEntries = (dataDir: string, settings: Settings): Plu
   // conversation whose history holds that plugin's `message.raw` (model-switch resume rule).
   const wanted = selectedModel(settings).plugin;
   const providers = (settings.providers ?? []).filter((entry) => entry.discover && entry.plugin === wanted);
-  if (providers.length === 0) return [];
-  const entries: PluginEntry[] = [{
+  const entries: PluginEntry[] = [];
+  if (providers.length > 0) entries.push({
     plugin: modelSourceHttp,
     config: {
       home: dataDir,
@@ -142,13 +143,20 @@ export const discoveryPluginEntries = (dataDir: string, settings: Settings): Plu
         ...(entry.extra === undefined ? {} : { extra: entry.extra }),
       })),
     },
-  }];
+  });
 
-  // A configured Codex subscription entry contributes its full account catalog
-  // to /model via the same ModelSource discovery extension point.
+  // Auto-detect a Codex subscription login: any local `codex login` state makes
+  // the full account catalog available in /model with zero settings. An explicit
+  // [models.*] codex entry can override authFile/baseUrl. The source fails soft
+  // (expired/offline auth yields no entries) and is omitted entirely when no
+  // auth file exists, so users without Codex see no change.
   const codex = (settings.models ?? []).find((entry) => entry.plugin === 'model-codex-subscription');
-  if (codex) {
-    const cfg = codex.config as Record<string, unknown>;
+  const codexAuthFile = codex ? (codex.config as Record<string, unknown>).authFile : undefined;
+  const hasCodexLogin = typeof codexAuthFile === 'string'
+    ? existsSync(codexAuthFile)
+    : existsSync(defaultCodexAuthPath());
+  if (codex || hasCodexLogin) {
+    const cfg = (codex?.config ?? {}) as Record<string, unknown>;
     entries.push({
       plugin: codexModelSource as unknown as PluginDefinition<unknown>,
       config: {

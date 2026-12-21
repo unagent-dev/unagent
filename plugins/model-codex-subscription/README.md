@@ -15,28 +15,31 @@ Install the Codex CLI and log in once:
 codex login
 ```
 
-## settings.toml
+## Zero config: automatic detection
+
+Just run `codex login` once. If a Codex login exists (`$CODEX_HOME/auth.json` or
+`~/.codex/auth.json`, including `%USERPROFILE%\.codex\auth.json` on Windows), the
+daemon automatically registers the provider and a `modelSource` that calls
+`/codex/models`, so every model the ChatGPT account can access (e.g. `gpt-5.6-sol`,
+`gpt-6-sol`, `gpt-6-luna`) appears in `/model` and runs on subscription quota. No
+`settings.toml` edit and no `api_key` are needed. Names are normalized to dashes
+(`gpt-5.6-sol` → `gpt-5-6-sol`) while the original slug is sent on the wire. A chosen
+model is persisted as a virtual `provider = "codex"` + model id and resolves on restart.
+Discovery fails soft (expired/offline auth yields no entries and never blocks startup);
+without an auth file the integration is not registered at all.
+
+## Optional: pin a default in settings.toml
+
+Add this only to force the default model or override `auth_file`/`base_url`:
 
 ```toml
 [models.codex]
 plugin = "model-codex-subscription"
-model = "gpt-5.6-sol"   # run `codex` model catalog or GET /codex/models
+model = "gpt-5.6-sol"   # any slug from /codex/models
 
 [selected_model]
 name = "codex"
 ```
-
-Then `unagent`/`pnpm tui` can switch to `codex` via `/model`. No `api_key` is
-needed.
-
-## All models / discovery
-
-When a `model-codex-subscription` entry is configured, the daemon also registers a
-`modelSource` that calls `/codex/models` and lists every model the ChatGPT account can
-access (e.g. `gpt-5.6-sol`, `gpt-6-sol`, `gpt-6-luna`). They appear in `/model` and are
-refreshed when the list is reopened; names are normalized to dashes (`gpt-5.6-sol` →
-`gpt-5-6-sol`) while the original slug is sent on the wire. Discovery fails soft (an
-expired/offline subscription yields no extra entries and never blocks startup).
 
 ## Optional keys
 

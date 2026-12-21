@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path';
 import { HarnessError, isHarnessError } from '@unagent/contracts';
 import { resolveApprovalConfig, type ApprovalClientConfig } from '@unagent/plugin-approval-client';
 import { TomlError, parse } from 'smol-toml';
+import { injectAutoCodexProvider } from './codex-provider.ts';
 import { BUILTIN_PLUGINS } from './profile.ts';
 import { readAgentExtras, rejectOldSubagents, type AgentExtras } from './agent-settings.ts';
 import { readMcpServers, type McpServerEntry } from './mcp-settings.ts';
@@ -220,7 +221,7 @@ const readSteerSettings = (file: string, raw: unknown): { envelope?: boolean } |
  * be written into the file.
  */
 export const parseSettings = (file: string, text: string, env: NodeJS.ProcessEnv = process.env): Settings => {
-  const root = parseToml(file, text);
+  const root = injectAutoCodexProvider(parseToml(file, text), env);
   rejectOldSubagents(file, root.subagents);
   const legacy = root.model === undefined ? undefined : legacyEntry(readModel(file, root.model));
   const { models, selectedModel, selectedEffort, providers } = readModels(file, root, BUILTIN_PLUGINS, legacy);
