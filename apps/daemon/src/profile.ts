@@ -17,6 +17,7 @@ import { pluginRunnerNode } from '@unagent/plugin-plugin-runner-node';
 import { pluginStoreLocal } from '@unagent/plugin-plugin-store-local';
 import { promptDefault } from '@unagent/plugin-prompt-default';
 import { modelAnthropic } from '@unagent/plugin-model-anthropic';
+import { modelCodexSubscription } from '@unagent/plugin-model-codex-subscription';
 import { modelOpenAiCompat } from '@unagent/plugin-model-openai-compat';
 import { storeJsonl } from '@unagent/plugin-store-jsonl';
 import { multiagentDefault } from '@unagent/plugin-multiagent-default';
@@ -45,6 +46,7 @@ export const BUILTIN_PLUGINS: Record<string, PluginDefinition<unknown>> = {
   'plugin-store-local': pluginStoreLocal,
   'prompt-default': promptDefault,
   'model-anthropic': modelAnthropic,
+  'model-codex-subscription': modelCodexSubscription,
   'model-openai-compat': modelOpenAiCompat,
   'store-jsonl': storeJsonl,
   'multiagent-default': multiagentDefault,

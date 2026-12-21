@@ -118,6 +118,16 @@ export const SETTINGS_REFERENCE_TEMPLATE = `# ==================================
 # [model.headers]
 # "X-Team" = "my-team"
 
+# Style D: ChatGPT/Codex subscription (run codex login once; no API key).
+# Reuses ~/.codex/auth.json or $CODEX_HOME/auth.json; usage is subscription quota.
+# [models.codex]
+# plugin = "model-codex-subscription"
+# model = "gpt-5.6-sol"
+# # auth_file = "/path/auth.json"  # optional
+# # reasoning_effort = "high"
+# [selected_model]
+# name = "codex"
+
 # One-off overrides without editing this file (override the SELECTED model):
 #   UNAGENT_MODEL_BASE_URL  - override base_url
 #   UNAGENT_MODEL           - override model id

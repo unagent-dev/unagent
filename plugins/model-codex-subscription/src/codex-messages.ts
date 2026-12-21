@@ -1,0 +1,72 @@
+import type { ChatMessage, ModelRequest, ToolSpec } from '@unagent/contracts';
+
+export interface CodexBuildOptions {
+  model: string;
+  reasoningEffort?: string | null;
+}
+
+interface ResponsesInputItem {
+  type: string;
+  [key: string]: unknown;
+}
+
+const contentToText = (content: string | readonly { type: string; text?: string }[]): string => {
+  if (typeof content === 'string') return content;
+  return content.map((block) => (block.type === 'text' && typeof block.text === 'string' ? block.text : '')).join('\n');
+};
+
+const userContent = (content: string | readonly unknown[]): unknown[] => {
+  if (typeof content === 'string') return [{ type: 'input_text', text: content }];
+  const parts: unknown[] = [];
+  for (const block of content as Array<Record<string, unknown>>) {
+    if (block.type === 'text') parts.push({ type: 'input_text', text: String(block.text ?? '') });
+    else if (block.type === 'image' && typeof block.data === 'string') {
+      parts.push({ type: 'input_image', image_url: 'data:' + String(block.mediaType ?? 'image/png') + ';base64,' + block.data });
+    }
+  }
+  return parts;
+};
+
+const convertMessage = (message: ChatMessage): ResponsesInputItem[] => {
+  if (message.role === 'user') {
+    return [{ type: 'message', role: 'user', content: userContent(message.content) }];
+  }
+  if (message.role === 'tool') {
+    return [{ type: 'function_call_output', call_id: message.callId, output: contentToText(message.content) }];
+  }
+  const items: ResponsesInputItem[] = [];
+  if (message.content.trim() !== '') {
+    items.push({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: message.content }] });
+  }
+  for (const call of message.toolCalls) {
+    items.push({
+      type: 'function_call',
+      call_id: call.id,
+      name: call.name,
+      arguments: typeof call.args === 'string' ? call.args : JSON.stringify(call.args ?? {}),
+    });
+  }
+  return items;
+};
+
+const convertTools = (tools: readonly ToolSpec[]): unknown[] =>
+  tools.map((tool) => ({ type: 'function', name: tool.name, description: tool.description, parameters: tool.input }));
+
+/** Build the Codex Responses request body (streaming + stateless store). */
+export const buildCodexBody = (request: ModelRequest, options: CodexBuildOptions): Record<string, unknown> => {
+  const input: ResponsesInputItem[] = request.messages.flatMap(convertMessage);
+  const body: Record<string, unknown> = {
+    model: options.model,
+    stream: true,
+    store: false,
+    input,
+  };
+  if (request.system.trim() !== '') body.instructions = request.system;
+  if (request.tools.length > 0) {
+    body.tools = convertTools(request.tools);
+    body.tool_choice = 'auto';
+  }
+  const effort = request.reasoningEffort ?? options.reasoningEffort ?? null;
+  if (typeof effort === 'string' && effort !== '') body.reasoning = { effort };
+  return body;
+};

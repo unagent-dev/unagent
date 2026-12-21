@@ -134,6 +134,9 @@ importers:
       '@unagent/plugin-model-anthropic':
         specifier: workspace:*
         version: link:../../plugins/model-anthropic
+      '@unagent/plugin-model-codex-subscription':
+        specifier: workspace:*
+        version: link:../../plugins/model-codex-subscription
       '@unagent/plugin-model-openai-compat':
         specifier: workspace:*
         version: link:../../plugins/model-openai-compat
@@ -374,6 +377,19 @@ importers:
         specifier: workspace:*
         version: link:../../packages/contracts
     devDependencies:
+      '@unagent/testkit':
+        specifier: workspace:*
+        version: link:../../packages/testkit
+
+  plugins/model-codex-subscription:
+    dependencies:
+      '@unagent/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+    devDependencies:
+      '@unagent/kernel':
+        specifier: workspace:*
+        version: link:../../packages/kernel
       '@unagent/testkit':
         specifier: workspace:*
         version: link:../../packages/testkit
