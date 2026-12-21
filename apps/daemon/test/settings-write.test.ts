@@ -89,3 +89,87 @@ describe('writing reasoning_effort inside [selected_model]', () => {
     expect(await readFile(file, 'utf8')).not.toContain('reasoning_effort');
   });
 });
+
+describe('minimal settings edit preserves comments and the reference manual', () => {
+  const MANUAL = [
+    '# -----------------------------------------------------------------------------',
+    '# FULL SETTINGS REFERENCE — every option below is documented but commented out.',
+    '# [selected_model]',
+    '# name = "example"',
+    '# [approval]',
+    '# mode = "ask"',
+  ].join('\n');
+
+  it('keeps a trailing commented reference appendix when selected_model is the last live table', () => {
+    const text = [
+      '[providers.setup]',
+      'base_url = "https://x"',
+      'api_key_env = "K"',
+      '',
+      '[selected_model]',
+      'provider = "setup"',
+      'model = "m1"',
+      '',
+      MANUAL,
+      '',
+    ].join('\n');
+
+    const next = renderSelectedModel(text, { provider: 'setup', model: 'm2' });
+
+    expect(next).toContain('provider = "setup"');
+    expect(next).toContain('model = "m2"');
+    expect(next).toContain('FULL SETTINGS REFERENCE');
+    expect(next).toContain('# name = "example"');
+    expect(next).toContain('# [approval]');
+    // The active block is updated, not duplicated.
+    expect(next.match(/^\[selected_model\]/gm)).toHaveLength(1);
+    expect(next.match(/^model = /gm)).toHaveLength(1);
+  });
+
+  it('preserves comments and unknown keys inside the selected_model block', () => {
+    const text = [
+      '[selected_model]',
+      '# choose the fast one',
+      'name = "a"',
+      'custom_note = "keep me"',
+      'reasoning_effort = "low"',
+      '',
+      '[approval]',
+      'mode = "ask"',
+    ].join('\n');
+
+    const next = renderSelectedModel(text, { name: 'b' }, 'high');
+
+    expect(next).toContain('# choose the fast one');
+    expect(next).toContain('custom_note = "keep me"');
+    expect(next).toContain('name = "b"');
+    expect(next).toContain('reasoning_effort = "high"');
+    expect(next).toContain('[approval]\nmode = "ask"');
+  });
+
+  it('drops stale identity keys when switching between name and provider forms without touching comments', () => {
+    const nameToProvider = renderSelectedModel(
+      '[selected_model]\nname = "old"\n# note\n',
+      { provider: 'p', model: 'm' },
+    );
+    expect(nameToProvider).toContain('provider = "p"');
+    expect(nameToProvider).toContain('model = "m"');
+    expect(nameToProvider).not.toMatch(/^name = /m);
+    expect(nameToProvider).toContain('# note');
+
+    const providerToName = renderSelectedModel(
+      '[selected_model]\nprovider = "p"\nmodel = "old"\n',
+      { name: 'n' },
+    );
+    expect(providerToName).toBe('[selected_model]\nname = "n"\n');
+  });
+
+  it('does not rewrite the file when only comments differ around an unchanged choice', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'unagent-settings-min-'));
+    const file = join(dir, 'settings.toml');
+    const text = '[selected_model]\nname = "a"\n\n# manual\n# x = 1\n';
+    await writeFile(file, text, { mode: 0o600 });
+    await writeSelectedModel(file, { name: 'a' });
+    expect(await readFile(file, 'utf8')).toBe(text);
+  });
+});

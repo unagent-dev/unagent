@@ -21,17 +21,33 @@ const INLINE = /^\s*selected_model\s*=/;
 /** A TOML basic string; model ids may hold `/` and `.`, so quoting is not optional. */
 const quote = (value: string): string => `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 
+const HEADER_LINE = '[selected_model]';
+
+/** The managed keys of [selected_model]; everything else is left untouched. */
+const MANAGED_KEYS = ['name', 'provider', 'model', 'reasoning_effort'] as const;
+const managedKeyPattern = (key: string): RegExp => new RegExp(`^\\s*${key}\\s*=`);
+const isManagedKeyLine = (line: string): boolean => MANAGED_KEYS.some((key) => managedKeyPattern(key).test(line));
+
 /**
- * The replacement block. Only a concrete effort string is emitted: null is an
- * explicit reset and undefined is a model switch that carried no effort (the
- * kernel clears its override in both cases), so neither leaves a stale line.
+ * The key/value lines to write. Only a concrete effort string is emitted:
+ * null is an explicit reset and undefined is a model switch that carried no
+ * effort (the kernel clears its override in both cases), so neither leaves a
+ * stale line.
  */
-const blockLines = (target: SelectedModelWrite, effort?: string | null): string[] => {
+const assignmentLines = (target: SelectedModelWrite, effort?: string | null): string[] => {
   const identity = 'name' in target
-    ? ['[selected_model]', `name = ${quote(target.name)}`]
-    : ['[selected_model]', `provider = ${quote(target.provider)}`, `model = ${quote(target.model)}`];
-  return typeof effort === 'string' && effort !== '' ? [...identity, `reasoning_effort = ${quote(effort)}`] : identity;
+    ? [`name = ${quote(target.name)}`]
+    : [`provider = ${quote(target.provider)}`, `model = ${quote(target.model)}`];
+  return typeof effort === 'string' && effort !== ''
+    ? [...identity, `reasoning_effort = ${quote(effort)}`]
+    : identity;
 };
+
+/** The full replacement block (header + keys), used for the inline/append forms. */
+const blockLines = (target: SelectedModelWrite, effort?: string | null): string[] => [
+  HEADER_LINE,
+  ...assignmentLines(target, effort),
+];
 
 /**
  * The same file with `[selected_model]` replaced in place. Everything else — the
@@ -56,7 +72,26 @@ const rewrite = (text: string, target: SelectedModelWrite, effort: string | null
   if (start >= 0) {
     let end = start + 1;
     while (end < lines.length && !NEXT_TABLE.test(lines[end] ?? '')) end += 1;
-    return [...lines.slice(0, start), ...blockLines(target, effort), ...lines.slice(end)].join('\n');
+    const region = lines.slice(start + 1, end);
+    const canonical = assignmentLines(target, effort);
+    // Surgical key-level edit: replace the first managed key line with the
+    // canonical key set and drop the other stale managed lines, while keeping
+    // every comment, blank line and unknown key (including a trailing commented
+    // reference appendix that has no uncommented table header) byte-for-byte.
+    let inserted = false;
+    const nextRegion: string[] = [];
+    for (const line of region) {
+      if (isManagedKeyLine(line)) {
+        if (!inserted) {
+          nextRegion.push(...canonical);
+          inserted = true;
+        }
+      } else {
+        nextRegion.push(line);
+      }
+    }
+    if (!inserted) nextRegion.unshift(...canonical);
+    return [...lines.slice(0, start + 1), ...nextRegion, ...lines.slice(end)].join('\n');
   }
   const inline = lines.findIndex((line) => INLINE.test(line));
   if (inline >= 0) {
