@@ -86,3 +86,27 @@ pub fn spawn_proxy(mode: ServerMode, socket_path: &str) -> Result<ProxyProcess, 
         .map_err(|e| format!("failed to start app proxy: {e}"))?;
     Ok(ProxyProcess { child })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::ServerMode;
+
+    #[test]
+    fn default_routes_to_auto_shared_daemon() {
+        assert_eq!(ServerMode::parse(None, false), ServerMode::Auto);
+        assert_eq!(ServerMode::parse(Some("auto"), false), ServerMode::Auto);
+    }
+
+    #[test]
+    fn no_daemon_forces_ephemeral_stdio() {
+        assert_eq!(ServerMode::parse(None, true), ServerMode::Stdio);
+        // Explicit stdio is also ephemeral; --no-daemon wins over an unknown value.
+        assert_eq!(ServerMode::parse(Some("shared"), true), ServerMode::Stdio);
+        assert_eq!(ServerMode::parse(Some("stdio"), false), ServerMode::Stdio);
+    }
+
+    #[test]
+    fn shared_requires_an_existing_daemon() {
+        assert_eq!(ServerMode::parse(Some("shared"), false), ServerMode::Shared);
+    }
+}

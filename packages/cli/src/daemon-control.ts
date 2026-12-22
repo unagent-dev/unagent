@@ -204,8 +204,26 @@ const startDaemon = async (
   return false;
 };
 
+const startIfIdle = async (
+  socketPath: string,
+  options: DaemonControlOptions,
+  runtime: DaemonControlRuntime,
+  running: boolean,
+  log: (message: string) => void,
+): Promise<number> => {
+  if (running) {
+    log('unagent daemon is already running');
+    return 0;
+  }
+  if (!(await startDaemon(socketPath, options, runtime))) return 1;
+  log('unagent daemon started');
+  return 0;
+};
+
+export type DaemonAction = 'start' | 'stop' | 'restart';
+
 export const runDaemonCommand = async (
-  action: 'stop' | 'restart',
+  action: DaemonAction,
   options: DaemonControlOptions = {},
   runtime: DaemonControlRuntime = {},
 ): Promise<number> => {
@@ -214,6 +232,10 @@ export const runDaemonCommand = async (
   const check = runtime.canConnect ?? canConnect;
   const log = runtime.log ?? console.log;
   const running = await check(socketPath);
+
+  if (action === 'start') {
+    return startIfIdle(socketPath, options, runtime, running, log);
+  }
 
   if (action === 'stop' && !running) {
     log('unagent daemon is not running');

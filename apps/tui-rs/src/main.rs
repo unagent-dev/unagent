@@ -70,7 +70,7 @@ fn parse_args() -> Cli {
             // Whole-machine yolo (Claude bare-metal bypassPermissions flavor).
             "--yolo-full" | "--dangerously-skip-permissions" => cli.yolo = Some(YoloMode::Full),
             "--help" | "-h" => {
-                println!("unagent (Ratatui TUI)\n\nUsage: unagent [options] [session-id]\n       unagent resume [session-id]\n       unagent daemon stop|restart [--force] [--socket <path>] [--data-dir <path>]\n\nOptions:\n  --cwd <path>     working directory for a new session (default: current dir)\n  --socket <path>  daemon socket/pipe endpoint\n  --session <id>   resume a specific session\n  --pick-session   choose a session from a list\n  --no-daemon      use an ephemeral stdio app server
+                println!("unagent (Ratatui TUI)\n\nUsage: unagent [options] [session-id]\n       unagent resume [session-id]\n       unagent daemon start|stop|restart [--force] [--socket <path>] [--data-dir <path>]\n\nOptions:\n  --cwd <path>     working directory for a new session (default: current dir)\n  --socket <path>  daemon socket/pipe endpoint\n  --session <id>   resume a specific session\n  --pick-session   choose a session from a list\n  --no-daemon      run an independent ephemeral stdio app server instead of the shared daemon
   --server-mode <auto|stdio|shared>
                    choose local runtime routing (default: auto)\n  --yolo           start with sandboxed autonomy (allow-all + sandbox + workspace files)\n  --yolo-full, --dangerously-skip-permissions\n                   start with full whole-machine access (no sandbox)\n  --version, -V    show version\n  -h, --help       show this help");
                 std::process::exit(0);
@@ -131,6 +131,53 @@ fn connect_proxy_runtime(
     Ok((BufReader::new(Box::new(stdout)), Box::new(stdin)))
 }
 
+/// Establish the RPC runtime for the selected routing mode.
+///
+/// - `Auto` (default): ensure a detached shared daemon is listening on the
+///   endpoint, then connect directly. The daemon survives the TUI and is
+///   shared by every client.
+/// - `Shared`: connect only to an already-running shared daemon.
+/// - `Stdio` (`--no-daemon` / `--server-mode stdio`): spawn an ephemeral
+///   `daemon --stdio` app server through the app proxy. If the proxy entry is
+///   unavailable (e.g. a raw source checkout without the CLI bundle), fall back
+///   to a direct socket so a manually started `pnpm daemon` still works.
+fn establish_runtime(
+    mode: host::ServerMode,
+    socket_path: &str,
+) -> Result<(RpcReader, RpcWriter, Option<host::ProxyProcess>), String> {
+    match mode {
+        host::ServerMode::Auto => {
+            daemon::ensure_daemon(socket_path)?;
+            let (reader, writer) = connect_socket_runtime(socket_path)
+                .map_err(|error| format!("cannot connect to daemon at {socket_path}: {error}"))?;
+            Ok((reader, writer, None))
+        }
+        host::ServerMode::Shared => {
+            let (reader, writer) = connect_socket_runtime(socket_path).map_err(|error| {
+                format!(
+                    "shared daemon is not reachable at {socket_path}: {error}; start it with `unagent daemon start`"
+                )
+            })?;
+            Ok((reader, writer, None))
+        }
+        host::ServerMode::Stdio => match host::spawn_proxy(mode, socket_path) {
+            Ok(mut proxy) => {
+                let (reader, writer) = connect_proxy_runtime(&mut proxy)
+                    .map_err(|error| format!("cannot connect through app proxy: {error}"))?;
+                Ok((reader, writer, Some(proxy)))
+            }
+            Err(proxy_error) => {
+                let (reader, writer) = connect_socket_runtime(socket_path).map_err(|error| {
+                    format!(
+                        "cannot start an ephemeral app server ({proxy_error}) and no daemon is reachable at {socket_path}: {error}; build the CLI bundle or start one with `pnpm daemon`"
+                    )
+                })?;
+                Ok((reader, writer, None))
+            }
+        },
+    }
+}
+
 fn spawn_reader(mut reader: RpcReader, tx: mpsc::Sender<ConnectionEvent>) {
     thread::spawn(move || loop {
         let mut line = String::new();
@@ -160,12 +207,8 @@ fn spawn_reconnect(
 ) {
     thread::spawn(move || loop {
         let attempt = (|| {
-            let mut proxy = host::spawn_proxy(server_mode, &socket_path).ok();
-            let (mut reader, mut writer) = if let Some(proxy) = proxy.as_mut() {
-                connect_proxy_runtime(proxy).ok()?
-            } else {
-                connect_socket_runtime(&socket_path).ok()?
-            };
+            let (mut reader, mut writer, _proxy) =
+                establish_runtime(server_mode, &socket_path).ok()?;
             rpc::initialize(&mut reader, &mut writer).ok()?;
             let session = if session_id.is_empty() {
                 None
@@ -255,23 +298,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         .unwrap_or_else(|| ".".to_string());
 
     let server_mode = host::ServerMode::parse(cli.server_mode.as_deref(), cli.no_daemon);
-    let mut proxy = host::spawn_proxy(server_mode, &socket_path).ok();
-    let (mut reader, mut writer) = if let Some(proxy) = proxy.as_mut() {
-        connect_proxy_runtime(proxy).map_err(|error| {
-            io::Error::other(format!("cannot connect through app proxy: {error}"))
-        })?
-    } else {
-        if !cli.no_daemon {
-            if let Err(message) = daemon::ensure_daemon(&socket_path) {
-                return Err(io::Error::other(message).into());
-            }
-        }
-        connect_socket_runtime(&socket_path).map_err(|error| {
-            io::Error::other(format!(
-                "cannot connect to daemon at {socket_path}: {error}"
-            ))
-        })?
-    };
+    let (mut reader, mut writer, runtime_proxy) =
+        establish_runtime(server_mode, &socket_path).map_err(|message| io::Error::other(message))?;
+    // Keep the ephemeral stdio proxy (--no-daemon) alive for the whole session.
+    // For Auto/Shared this is None and the TUI talks to the shared daemon directly.
+    let _runtime_proxy = runtime_proxy;
     let mut init = rpc::initialize(&mut reader, &mut writer).map_err(|error| {
         io::Error::other(format!(
             "daemon initialization failed at {socket_path}: {error}"

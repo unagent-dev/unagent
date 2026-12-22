@@ -23,13 +23,17 @@ if (existsSync(daemonEntry) && env.UNAGENT_DAEMON_ENTRY === undefined) {
 }
 
 const daemonUsage = `usage:
+  unagent daemon start [--socket <path>] [--data-dir <path>]
   unagent daemon stop [--force] [--socket <path>] [--data-dir <path>]
   unagent daemon restart [--force] [--socket <path>] [--data-dir <path>]
 
+start launches the shared daemon if it is not already listening (idempotent).
 stop asks the daemon to shut down gracefully. Attached clients prevent stop
 unless --force is set; active turns always prevent shutdown. restart stops a
 running daemon when needed and starts the current CLI's daemon entry again.
 `;
+
+const DAEMON_ACTIONS = new Set(['start', 'stop', 'restart']);
 
 const runDaemonCli = async (argv: string[]): Promise<number> => {
   const action = argv[0];
@@ -37,7 +41,7 @@ const runDaemonCli = async (argv: string[]): Promise<number> => {
     console.log(daemonUsage);
     return 0;
   }
-  if (action !== 'stop' && action !== 'restart') {
+  if (action === undefined || !DAEMON_ACTIONS.has(action)) {
     console.error(daemonUsage);
     return 2;
   }

@@ -9,11 +9,17 @@ Install Node >= 22.18 (the daemon runs `apps/daemon` directly from TypeScript) a
     pnpm install
     pnpm tui            # builds and runs the Rust client via cargo
 
-The client ensures the daemon is running: if no endpoint accepts connections it spawns
-`node apps/daemon/src/main.ts --socket <endpoint>` detached, appends output to
-`~/.unAgent/daemon.log`, and waits for the endpoint. Pass `--no-daemon` to skip this and
-start the daemon yourself with `pnpm daemon`. A prebuilt binary can be selected with
-`UNAGENT_TUI_BIN=/path/to/unagent-tui`.
+By default (`--server-mode auto`) the client ensures the **shared daemon** is
+running: if no endpoint accepts connections it spawns the daemon entry
+(`apps/daemon/src/main.ts` in a checkout, `dist/daemon.mjs` in the npm package)
+detached, appends output to `~/.unAgent/daemon.log`, waits for the endpoint,
+and connects directly. The daemon survives the TUI and is shared by every
+client; `unagent daemon stop` stops it and the next `unagent` starts it again.
+Pass `--no-daemon` (or `--server-mode stdio`) for an independent ephemeral
+`daemon --stdio` app server bridged through `packages/cli/src/app-proxy.ts`;
+it is private to that TUI and exits with it. `--server-mode shared` connects
+only to an already-running daemon and errors otherwise. A prebuilt binary can be
+selected with `UNAGENT_TUI_BIN=/path/to/unagent-tui`.
 
 If `$UNAGENT_HOME/settings.toml` is missing or has no valid model, the daemon stays
 listening in setup mode and the TUI opens a full-screen first-run wizard. Choose
@@ -25,10 +31,12 @@ it, and continues into the normal session UI. Esc/Ctrl-C cancels with exit code 
 
     unagent [options] [session-id]
     unagent resume [session-id]
-    unagent daemon stop|restart [--force] [--socket <path>] [--data-dir <path>]
+    unagent daemon start|stop|restart [--force] [--socket <path>] [--data-dir <path>]
 
 Options: `--cwd <path>` (defaults to the current directory), `--socket <path>`,
-`--session <id>`, `--pick-session` (numbered chooser), `--no-daemon`,
+`--session <id>`, `--pick-session` (numbered chooser), `--no-daemon` (ephemeral
+stdio app server instead of the shared daemon), `--server-mode <auto|stdio|shared>`
+(default `auto`: ensure + connect to the shared daemon),
 `--yolo` (sandboxed autonomy: allow-all + shell sandbox + workspace files),
 `--yolo-full`/`--dangerously-skip-permissions` (unsandboxed whole-machine),
 `--version`/`-V`, `-h`/`--help`.

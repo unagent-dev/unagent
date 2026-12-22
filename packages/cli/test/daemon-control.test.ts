@@ -52,6 +52,45 @@ describe('unagent daemon control', () => {
     expect(spawnDaemon).not.toHaveBeenCalled();
   });
 
+  it('start launches the daemon when nothing is listening', async () => {
+    const home = await tempHome();
+    const socket = join(home, 'custom.sock');
+    const entry = join(home, 'daemon.mjs');
+    await writeFile(entry, '');
+    const spawnDaemon = vi.fn(() => child());
+    let firstCheck = true;
+    const code = await runDaemonCommand('start', { socket, dataDir: join(home, 'data') }, runtime(home, {
+      daemonEntry: entry,
+      canConnect: async () => {
+        if (firstCheck) {
+          firstCheck = false;
+          return false;
+        }
+        return true;
+      },
+      spawnDaemon,
+    }));
+    expect(code).toBe(0);
+    expect(spawnDaemon).toHaveBeenCalledWith(entry, [
+      '--socket', socket,
+      '--data-dir', join(home, 'data'),
+    ], expect.objectContaining({ UNAGENT_HOME: home }));
+  });
+
+  it('start is idempotent when the daemon is already listening', async () => {
+    const home = await tempHome();
+    const spawnDaemon = vi.fn(() => child());
+    const log = vi.fn();
+    const code = await runDaemonCommand('start', {}, runtime(home, {
+      canConnect: async () => true,
+      spawnDaemon,
+      log,
+    }));
+    expect(code).toBe(0);
+    expect(spawnDaemon).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledWith('unagent daemon is already running');
+  });
+
   it('restart waits for shutdown and starts with the selected socket and data dir', async () => {
     const home = await tempHome();
     const socket = join(home, 'custom.sock');

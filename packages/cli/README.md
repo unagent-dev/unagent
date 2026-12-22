@@ -16,14 +16,18 @@ unagent
 ```
 
 Requirements: Node.js >= 20 (Node 20 LTS or newer; the daemon is bundled and
-must run on Node 20). On first run the TUI starts the bundled daemon
-automatically (it needs the runtime third-party dependencies installed by npm).
+must run on Node 20). By default the TUI ensures the **shared background
+daemon** is running (starting the bundled daemon detached on first run or
+after `unagent daemon stop`) and connects to its socket; it needs the runtime
+third-party dependencies installed by npm. Pass `--no-daemon` for an
+independent, ephemeral app server that exits with the TUI.
 
 ## Usage
 
 ```sh
 unagent [options] [session-id]
 unagent resume [session-id]
+unagent daemon start [--socket <path>] [--data-dir <path>]
 unagent daemon stop [--force] [--socket <path>] [--data-dir <path>]
 unagent daemon restart [--force] [--socket <path>] [--data-dir <path>]
 unagent update [--source auto|github|package-manager] [--version <version>] [--force-restart]
@@ -40,12 +44,14 @@ Run `unagent --help` for the built-in summary. For headless or embedded clients 
 | `--socket <path>` | path | `$UNAGENT_HOME/daemon.sock` (Unix) or the Win32 named pipe | Override the daemon RPC endpoint. Usually not needed; set it to run a private/second daemon. On Windows x64 the default is the named pipe matching `packages/protocol/src/paths.ts`. |
 | `--session <id>` | string | none (creates a new session) | Resume a specific session by id instead of creating one. The session's stored cwd/history are restored. |
 | `--pick-session` | flag | off | Before entering the TUI, show a numbered list of resumable sessions for the current cwd (`session.list`) and choose one. Typing a number, an id prefix, or pressing Enter (newest) selects it. |
-| `--no-daemon` | flag | off | Do **not** auto-start the daemon. Use this when you already run `unagent daemon` yourself (or the daemon is managed separately); the client will only connect. |
+| `--no-daemon` | flag | off | Run an **independent ephemeral** app server over stdio instead of the shared daemon. The server is private to this TUI and exits when it exits; it does not use or start `$UNAGENT_HOME/daemon.sock`. Without this flag (default), the TUI ensures the shared daemon is running and connects to it. |
+| `--server-mode <auto\|stdio\|shared>` | string | `auto` | Routing override. `auto` ensures the shared daemon and connects directly (the default); `stdio` is the same ephemeral server as `--no-daemon`; `shared` connects only to an already-running daemon and errors if none is reachable. Also honored via `UNAGENT_SERVER_MODE` for the standalone `app-proxy`. |
 | `--yolo` | flag | off | Start a new session in **sandboxed autonomy**: `approval.mode = "allow-all"` (no prompts) with the shell OS sandbox **on** and file tools confined to the workspace (`fsScope = "workspace"`). Network follows `[sandbox].network` (default off). The critical-path `rm` guard still asks. Ephemeral; does not edit settings. This is the Claude-recommended yolo inside a boundary. |
 | `--yolo-full`, `--dangerously-skip-permissions` | flag | off | Full bare-metal yolo: `allow-all` with no shell sandbox and whole-machine file/shell access (Claude `bypassPermissions` parity). Use only in a container/VM or trusted host. |
 | `-h`, `--help` | flag | — | Print usage and exit. |
 | `[session-id]` (positional) | string | — | Bare session id: equivalent to `--session <id>`. |
 | `resume [session-id]` | subcommand | — | `unagent resume` opens the session chooser; `unagent resume <id>` resumes that id directly. |
+| `daemon start` | subcommand | — | Start the shared daemon detached if it is not already listening; idempotent (`already running` exits 0). Supports `--socket` and `--data-dir`. |
 | `daemon stop` | subcommand | — | Ask the running daemon to shut down gracefully. If no daemon is listening, exits successfully. Attached TUI clients block stopping unless `--force`; active turns always block it. |
 | `daemon restart` | subcommand | — | Stop the running daemon when needed, then start the current CLI's bundled daemon and wait until it accepts RPC connections. Also starts a stopped daemon. Supports `--force`, `--socket`, and `--data-dir`. |
 | `update` | subcommand | — | Update through the original install channel. `auto` uses the postinstall manifest and saved `~/.unAgent/install.json`, then falls back to PATH/shim detection; package-manager installs call npm/pnpm/yarn/bun, while standalone installs download the GitHub Release. Supports `--source github|package-manager`, `--version`, `--force-restart`, and `--wait`. |
@@ -67,11 +73,15 @@ unagent resume
 unagent resume a1b2c3d4-....
 unagent --session a1b2c3d4-....
 
-# Connect to a daemon you started manually
-pnpm daemon            # in a source checkout, or the bundled daemon
+# Reuse a daemon you started manually (pnpm daemon, or the bundled daemon)
+pnpm daemon            # in a source checkout, or run unagent-daemon
+unagent                # default auto mode connects to the listening daemon
+
+# Start a fully independent, ephemeral session (no shared daemon)
 unagent --no-daemon
 
-# Stop or restart the shared background daemon
+# Start, stop, or restart the shared background daemon
+unagent daemon start
 unagent daemon stop
 unagent daemon restart
 unagent daemon stop --force   # allowed only when no turn is active
