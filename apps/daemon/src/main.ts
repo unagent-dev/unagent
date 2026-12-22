@@ -10,6 +10,7 @@ import { BUILTIN_PLUGINS, defaultProfile, loadProfileFile, modelEntries } from '
 import { agentCatalog } from './agent-settings.ts';
 import { selectedModel } from './model-settings.ts';
 import { startServer } from './server.ts';
+import { startStdioServer } from './stdio-server.ts';
 import { applyEnvOverrides, loadSettings, type Settings } from './settings.ts';
 import { restartRequiredSettingsHash } from './settings-policy.ts';
 import { sessionConfigFromSettings } from './session-settings.ts';
@@ -31,6 +32,7 @@ const { values } = parseArgs({
     'data-dir': { type: 'string' },
     socket: { type: 'string' },
     profile: { type: 'string' },
+    stdio: { type: 'boolean' },
     settings: { type: 'string' },
     version: { type: 'boolean' },
   },
@@ -46,8 +48,10 @@ const exitWith = (message: string): never => {
   process.exit(1);
 };
 
+
 const home = unagentHome();
 const dataDir = resolve(values['data-dir'] ?? home);
+const stdioMode = values.stdio === true;
 const socketPath = resolve(values.socket ?? socketEndpoint(dataDir));
 const settingsFile = resolve(values.settings ?? settingsPath(home));
 
@@ -61,6 +65,18 @@ try {
   applyNetworkProxy(resolveNetworkProxy(earlyNetworkSettings));
 } catch (error) {
   console.warn(`unagent-daemon: ignoring invalid proxy configuration: ${error instanceof Error ? error.message : String(error)}`);
+}
+
+if (stdioMode) {
+  const safeStringify = (value: unknown): string => {
+    try { return typeof value === 'string' ? value : JSON.stringify(value); } catch { return String(value); }
+  };
+  const writeStderr = (args: unknown[]): void => {
+    process.stderr.write(`${args.map((value) => typeof value === 'string' ? value : safeStringify(value)).join(' ')}\n`);
+  };
+  console.log = (...args: unknown[]) => writeStderr(args);
+  console.info = (...args: unknown[]) => writeStderr(args);
+  console.debug = (...args: unknown[]) => writeStderr(args);
 }
 
 /** Startup defaults. New sessions additionally re-read the few operator limits that are safe to scope per session. */
@@ -236,26 +252,42 @@ const kernel = await createKernel(kernelOptions).catch(async (error: unknown) =>
 const repoRoot = fileURLToPath(new URL('../../..', import.meta.url));
 const build = await computeBuildId(repoRoot);
 const version = await resolveCliVersion();
+let stopping = false;
+const shutdown = async (signal: string, server?: { close(): Promise<void> }): Promise<void> => {
+  if (stopping) return;
+  stopping = true;
+  console.error(`unagent-daemon: ${signal}, shutting down`);
+  try {
+    const workspace = kernel.root.tryGet('workspace') as { shell?: { killAll?: () => void } } | undefined;
+    workspace?.shell?.killAll?.();
+    await server?.close();
+  } finally {
+    await kernel.dispose();
+    process.exit(0);
+  }
+};
+
 const control = {
-  info: { name: 'unagent-daemon', version, build, pid: process.pid, settings: loadedSettings },
+  info: { name: stdioMode ? 'unagent-app-server' : 'unagent-daemon', version, build, pid: process.pid, settings: loadedSettings },
   shutdown: (reason: string) => void shutdown(`client request (${reason})`),
   mode: setupMode ? ('setup' as const) : ('normal' as const),
   ...(setupMode ? { setup: setupController } : {}),
 };
-const server = await startServer(kernel, socketPath, control).catch(async (error: unknown) => {
-  await kernel.dispose();
-  return exitWith(error instanceof Error ? error.message : String(error));
-});
-console.log(`${setupMode ? 'unagent-daemon setup listening' : 'unagent-daemon listening'} on ${socketPath} (build ${build}, pid ${process.pid})`);
 
-let stopping = false;
-const shutdown = async (signal: string): Promise<void> => {
-  if (stopping) return;
-  stopping = true;
-  console.log(`unagent-daemon: ${signal}, shutting down`);
-  await server.close();
-  await kernel.dispose();
-  process.exit(0);
-};
-process.on('SIGTERM', () => void shutdown('SIGTERM'));
-process.on('SIGINT', () => void shutdown('SIGINT'));
+if (stdioMode) {
+  startStdioServer(kernel, control);
+  console.error(`unagent app-server stdio ready (build ${build}, pid ${process.pid})`);
+  process.on('SIGTERM', () => void shutdown('SIGTERM'));
+  process.on('SIGINT', () => void shutdown('SIGINT'));
+  process.stdin.on('end', () => void shutdown('stdin closed'));
+  // Keep the stdio transport open while stdin is alive.
+  await new Promise<void>(() => undefined);
+} else {
+  const server = await startServer(kernel, socketPath, control).catch(async (error: unknown) => {
+    await kernel.dispose();
+    return exitWith(error instanceof Error ? error.message : String(error));
+  });
+  console.log(`${setupMode ? 'unagent-daemon setup listening' : 'unagent-daemon listening'} on ${socketPath} (build ${build}, pid ${process.pid})`);
+  process.on('SIGTERM', () => void shutdown('SIGTERM', server));
+  process.on('SIGINT', () => void shutdown('SIGINT', server));
+}

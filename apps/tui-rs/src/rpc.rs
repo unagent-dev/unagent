@@ -9,9 +9,9 @@ pub type RpcResult<T> = Result<T, Box<dyn Error>>;
 
 /// Performs one newline-delimited JSON-RPC request and waits for its response.
 /// Startup is sequential; after attach the notification reader owns the BufReader.
-pub fn request(
-    reader: &mut BufReader<Stream>,
-    writer: &mut Stream,
+pub fn request<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
     id: u64,
     method: &str,
     params: Value,
@@ -60,7 +60,7 @@ pub fn connect(socket_path: &str) -> RpcResult<(BufReader<Stream>, Stream)> {
     Ok(transport::connect_endpoint(socket_path)?)
 }
 
-pub fn initialize(reader: &mut BufReader<Stream>, writer: &mut Stream) -> RpcResult<Value> {
+pub fn initialize<R: BufRead, W: Write>(reader: &mut R, writer: &mut W) -> RpcResult<Value> {
     let (result, _notifications) = request(
         reader,
         writer,
@@ -85,9 +85,9 @@ pub fn yolo_approval(sandboxed: bool) -> Value {
     }
 }
 
-pub fn attach(
-    reader: &mut BufReader<Stream>,
-    writer: &mut Stream,
+pub fn attach<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
     cwd: &str,
     session_id: Option<&str>,
     after_seq: u64,

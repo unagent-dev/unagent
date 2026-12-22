@@ -17,7 +17,8 @@
   },
   "scripts": {
     "build": "node scripts/build.ts",
-    "prepack": "node scripts/build.ts"
+    "prepack": "node scripts/build.ts",
+    "postinstall": "node dist/postinstall.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.11.0",

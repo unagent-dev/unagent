@@ -5,7 +5,7 @@ use std::time::Instant;
 use serde_json::Value;
 
 use ratatui::prelude::*;
-use ratatui::widgets::{Block, Paragraph};
+use ratatui::widgets::{Block, Clear, Paragraph};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::attachments;
@@ -26,6 +26,21 @@ const REASONING_GUTTER: &str = "  │ ";
 const REASONING_GUTTER_COLOR: Color = Color::Rgb(71, 85, 105);
 const MAX_VISIBLE_PLAN_STEPS: usize = 6;
 const PLAN_AREA_EXTRA_ROWS: usize = 3;
+
+fn centered_rect(area: Rect, width_percent: u16, height: u16) -> Rect {
+    let popup_layout = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(height), Constraint::Min(0)])
+        .split(area);
+    Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage((100 - width_percent) / 2),
+            Constraint::Percentage(width_percent),
+            Constraint::Percentage((100 - width_percent) / 2),
+        ])
+        .split(popup_layout[0])[1]
+}
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
@@ -1080,6 +1095,20 @@ fn draw_command_menu(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_model_status(frame: &mut Frame, app: &App, area: Rect) {
+    if let Some(status) = &app.upgrade_status {
+        let area = frame.area();
+        let popup = ratatui::widgets::Block::default()
+            .title(" UnAgent Upgrade ")
+            .borders(ratatui::widgets::Borders::ALL)
+            .border_style(Style::new().cyan());
+        let paragraph = Paragraph::new(status.as_str())
+            .block(popup)
+            .alignment(Alignment::Center)
+            .wrap(ratatui::widgets::Wrap { trim: true });
+        let rect = centered_rect(area, 55, 5);
+        frame.render_widget(Clear, rect);
+        frame.render_widget(paragraph, rect);
+    }
     if let Some(status) = &app.connection_status {
         let line = Line::from(Span::styled(
             status.clone(),

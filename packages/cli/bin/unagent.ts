@@ -13,6 +13,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { runDaemonCommand } from '../src/daemon-control.ts';
+import { runUpdate } from '../src/update.ts';
 
 const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const daemonEntry = join(packageRoot, 'dist', 'daemon.mjs');
@@ -71,8 +72,43 @@ const runDaemonCli = async (argv: string[]): Promise<number> => {
   }
 };
 
+
+const runUpdateCli = async (argv: string[]): Promise<number> => {
+  const { values } = parseArgs({
+    args: argv,
+    allowPositionals: false,
+    options: {
+      'force-restart': { type: 'boolean' },
+      wait: { type: 'boolean' },
+      yes: { type: 'boolean', short: 'y' },
+      version: { type: 'string' },
+      source: { type: 'string' },
+    },
+  });
+  if (values['force-restart'] && values.wait) {
+    console.error('unagent: --force-restart and --wait are mutually exclusive');
+    return 2;
+  }
+  const result = await runUpdate({
+    forceRestart: values['force-restart'] === true,
+    wait: values.wait === true,
+    yes: values.yes === true,
+    ...(values.version === undefined ? {} : { version: values.version }),
+    source: values.source === 'github' ? 'github' : values.source === 'package-manager' ? 'package-manager' : 'auto',
+  });
+  if (result.restarted) console.log('unagent: upgrade restart started; clients will reconnect automatically');
+  else console.log(`unagent: ${result.version} installed from ${result.source}; restart the current TUI to use it`);
+  if (result.source === 'github') console.log('unagent: standalone shim is at ~/.unAgent/bin/unagent; put that directory before package-manager shims in PATH');
+  else console.log('unagent: updated through the original package-manager channel');
+  return 0;
+};
+
 if (process.argv[2] === 'daemon') {
   const code = await runDaemonCli(process.argv.slice(3));
+  process.exit(code);
+}
+if (process.argv[2] === 'update') {
+  const code = await runUpdateCli(process.argv.slice(3));
   process.exit(code);
 } else {
   const platform = process.platform;

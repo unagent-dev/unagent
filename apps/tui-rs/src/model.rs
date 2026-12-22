@@ -3,7 +3,6 @@ use std::io::Write;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::attachments::{self, PendingAttachment};
-use crate::transport::Stream;
 
 use serde_json::{json, Value};
 use unicode_segmentation::UnicodeSegmentation;
@@ -470,6 +469,7 @@ pub struct App {
     pub connection_status: Option<String>,
     /// In-flight compaction strip; terminal results become transcript rows.
     pub compact: Option<CompactProgressState>,
+    pub upgrade_status: Option<String>,
     pub transcript_render_cache: Option<TranscriptRenderCache>,
     pub commands: Vec<Value>,
     /// Client-side slash commands that are not provided by the daemon
@@ -547,12 +547,12 @@ pub struct App {
     pub avatar_visible: bool,
     /// Frame index painted in the most recent draw (drives on-demand redraw).
     pub avatar_drawn_frame: Option<usize>,
-    writer: Stream,
+    writer: Box<dyn std::io::Write + Send>,
     next_rpc_id: u64,
 }
 
 impl App {
-    pub fn new(cwd: String, writer: Stream, attach: Value) -> Self {
+    pub fn new<W: std::io::Write + Send + 'static>(cwd: String, writer: W, attach: Value) -> Self {
         let mut app = Self {
             cwd,
             model: None,
@@ -604,6 +604,7 @@ impl App {
             copy_feedback: None,
             connection_status: None,
             compact: None,
+            upgrade_status: None,
             transcript_render_cache: None,
             commands: Vec::new(),
             client_commands: vec![json!({
@@ -662,7 +663,7 @@ impl App {
             kitty_sent: None,
             avatar_visible: true,
             avatar_drawn_frame: None,
-            writer,
+            writer: Box::new(writer),
             next_rpc_id: 100,
         };
         app.apply_attach(attach);
@@ -757,6 +758,14 @@ impl App {
                     self.upsert_agent(agent, change);
                 }
             }
+            "server.upgrading" => {
+                let version = params
+                    .get("to")
+                    .and_then(Value::as_str)
+                    .unwrap_or("new version");
+                self.upgrade_status = Some(format!("正在升级到 {version}，完成后自动重连…"));
+                self.connection_status = None;
+            }
             "agent.event" => {
                 let for_session = params.get("sessionId").and_then(Value::as_str);
                 if for_session.is_none_or(|id| id == self.session_id) {
@@ -777,59 +786,32 @@ impl App {
     /// the kernel already decides whether the turn can continue.
     fn apply_compact(&mut self, params: Value) {
         let progress = params.get("progress").cloned().unwrap_or(Value::Null);
-        let phase = progress
-            .get("phase")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let text = progress
-            .get("text")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
+        let phase = progress.get("phase").and_then(Value::as_str).unwrap_or("").to_string();
+        let text = progress.get("text").and_then(Value::as_str).unwrap_or("").to_string();
         let source_tokens = progress.get("sourceTokens").and_then(Value::as_u64);
         let output_tokens = progress.get("outputTokens").and_then(Value::as_u64);
-
         match phase.as_str() {
-            "done" => {
-                self.push_line(format!("✓ Compaction complete — {text}"), Tone::Ok);
-                self.compact = None;
-            }
-            "failed" => {
-                self.push_line(format!("✗ Compaction failed — {text}"), Tone::Error);
-                self.compact = None;
-            }
-            "skipped" => {
-                self.push_line(format!("Compaction skipped — {text}"), Tone::Dim);
-                self.compact = None;
-            }
+            "done" => { self.push_line(format!("✓ Compaction complete — {text}"), Tone::Ok); self.compact = None; }
+            "failed" => { self.push_line(format!("✗ Compaction failed — {text}"), Tone::Error); self.compact = None; }
+            "skipped" => { self.push_line(format!("Compaction skipped — {text}"), Tone::Dim); self.compact = None; }
             "start" | "summarizing" => {
                 let now = Instant::now();
                 if let Some(state) = self.compact.as_mut() {
                     state.phase = phase;
-                    if !text.is_empty() {
-                        state.text = text;
-                    }
+                    if !text.is_empty() { state.text = text; }
                     state.source_tokens = source_tokens.or(state.source_tokens);
                     state.output_tokens = output_tokens.or(state.output_tokens);
                     state.updated_at = now;
                 } else {
-                    self.compact = Some(CompactProgressState {
-                        phase,
-                        text,
-                        source_tokens,
-                        output_tokens,
-                        updated_at: now,
-                    });
+                    self.compact = Some(CompactProgressState { phase, text, source_tokens, output_tokens, updated_at: now });
                 }
             }
-            // Unknown future phases are ignored rather than showing an empty strip.
             _ => {}
         }
     }
 
-    pub fn replace_writer(&mut self, writer: Stream) {
-        self.writer = writer;
+    pub fn replace_writer<W: std::io::Write + Send + 'static>(&mut self, writer: W) {
+        self.writer = Box::new(writer);
     }
 
     pub fn apply_reattach(&mut self, result: Value) {

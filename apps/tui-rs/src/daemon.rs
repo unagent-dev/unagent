@@ -212,9 +212,16 @@ pub fn ensure_daemon(socket_path: &str) -> Result<(), String> {
         )
     })?;
 
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let started = Instant::now();
+    let mut last_reported = 0u64;
+    eprintln!("unagent: starting local runtime…");
     loop {
         if can_connect(socket_path) {
+            eprintln!(
+                "unagent: local runtime ready in {:.1}s",
+                started.elapsed().as_secs_f32()
+            );
             // Dropping the Child handle does not stop the detached process.
             return Ok(());
         }
@@ -224,9 +231,14 @@ pub fn ensure_daemon(socket_path: &str) -> Result<(), String> {
                 log_path.display()
             ));
         }
+        let elapsed = started.elapsed().as_secs();
+        if elapsed >= 10 && elapsed % 5 == 0 && elapsed != last_reported {
+            last_reported = elapsed;
+            eprintln!("unagent: still starting local runtime… {elapsed}s (first launch or plugin loading can take a while)");
+        }
         if Instant::now() >= deadline {
             return Err(format!(
-                "daemon did not accept connections within 10s; see {}",
+                "daemon did not accept connections within 60s; see {}",
                 log_path.display()
             ));
         }

@@ -2,6 +2,7 @@ mod attachments;
 mod avatar;
 mod cursor_backend;
 mod daemon;
+mod host;
 mod intro;
 mod kitty_img;
 mod markdown;
@@ -13,7 +14,7 @@ mod transport;
 mod ui;
 
 use std::error::Error;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::panic;
 #[cfg(target_os = "macos")]
 use std::process::{Command, Stdio};
@@ -22,7 +23,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::cursor_backend::CoalescedCursorBackend;
-use crate::transport::Stream;
 use model::App;
 use ratatui::crossterm::event::{
     self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
@@ -49,6 +49,7 @@ struct Cli {
     session: Option<String>,
     pick_session: bool,
     no_daemon: bool,
+    server_mode: Option<String>,
     yolo: Option<YoloMode>,
 }
 
@@ -63,12 +64,15 @@ fn parse_args() -> Cli {
             "--session" => cli.session = args.next(),
             "--pick-session" => cli.pick_session = true,
             "--no-daemon" => cli.no_daemon = true,
+            "--server-mode" => cli.server_mode = args.next(),
             // Recommended sandboxed yolo preset (allow-all + sandbox on + fs workspace).
             "--yolo" => cli.yolo = Some(YoloMode::Sandboxed),
             // Whole-machine yolo (Claude bare-metal bypassPermissions flavor).
             "--yolo-full" | "--dangerously-skip-permissions" => cli.yolo = Some(YoloMode::Full),
             "--help" | "-h" => {
-                println!("unagent (Ratatui TUI)\n\nUsage: unagent [options] [session-id]\n       unagent resume [session-id]\n       unagent daemon stop|restart [--force] [--socket <path>] [--data-dir <path>]\n\nOptions:\n  --cwd <path>     working directory for a new session (default: current dir)\n  --socket <path>  daemon socket/pipe endpoint\n  --session <id>   resume a specific session\n  --pick-session   choose a session from a list\n  --no-daemon      do not auto-start the daemon\n  --yolo           start with sandboxed autonomy (allow-all + sandbox + workspace files)\n  --yolo-full, --dangerously-skip-permissions\n                   start with full whole-machine access (no sandbox)\n  --version, -V    show version\n  -h, --help       show this help");
+                println!("unagent (Ratatui TUI)\n\nUsage: unagent [options] [session-id]\n       unagent resume [session-id]\n       unagent daemon stop|restart [--force] [--socket <path>] [--data-dir <path>]\n\nOptions:\n  --cwd <path>     working directory for a new session (default: current dir)\n  --socket <path>  daemon socket/pipe endpoint\n  --session <id>   resume a specific session\n  --pick-session   choose a session from a list\n  --no-daemon      use an ephemeral stdio app server
+  --server-mode <auto|stdio|shared>
+                   choose local runtime routing (default: auto)\n  --yolo           start with sandboxed autonomy (allow-all + sandbox + workspace files)\n  --yolo-full, --dangerously-skip-permissions\n                   start with full whole-machine access (no sandbox)\n  --version, -V    show version\n  -h, --help       show this help");
                 std::process::exit(0);
             }
             "--version" | "-V" => {
@@ -93,18 +97,41 @@ fn parse_args() -> Cli {
     cli
 }
 
+type RpcWriter = Box<dyn Write + Send>;
+type RpcReader = BufReader<Box<dyn Read + Send>>;
+
 enum ConnectionEvent {
     Message(Value),
     Lost,
     Restored {
-        reader: BufReader<Stream>,
-        writer: Stream,
+        reader: RpcReader,
+        writer: RpcWriter,
         attach: Value,
         pending: Vec<Value>,
     },
 }
 
-fn spawn_reader(mut reader: BufReader<Stream>, tx: mpsc::Sender<ConnectionEvent>) {
+fn connect_socket_runtime(socket_path: &str) -> Result<(RpcReader, RpcWriter), Box<dyn Error>> {
+    let (reader, writer) = rpc::connect(socket_path)?;
+    Ok((
+        BufReader::new(Box::new(reader.into_inner())),
+        Box::new(writer),
+    ))
+}
+
+fn connect_proxy_runtime(
+    proxy: &mut host::ProxyProcess,
+) -> Result<(RpcReader, RpcWriter), Box<dyn Error>> {
+    let stdout = proxy
+        .child
+        .stdout
+        .take()
+        .ok_or("proxy stdout unavailable")?;
+    let stdin = proxy.child.stdin.take().ok_or("proxy stdin unavailable")?;
+    Ok((BufReader::new(Box::new(stdout)), Box::new(stdin)))
+}
+
+fn spawn_reader(mut reader: RpcReader, tx: mpsc::Sender<ConnectionEvent>) {
     thread::spawn(move || loop {
         let mut line = String::new();
         match reader.read_line(&mut line) {
@@ -129,10 +156,16 @@ fn spawn_reconnect(
     cwd: String,
     session_id: String,
     after_seq: u64,
+    server_mode: host::ServerMode,
 ) {
     thread::spawn(move || loop {
         let attempt = (|| {
-            let (mut reader, mut writer) = rpc::connect(&socket_path).ok()?;
+            let mut proxy = host::spawn_proxy(server_mode, &socket_path).ok();
+            let (mut reader, mut writer) = if let Some(proxy) = proxy.as_mut() {
+                connect_proxy_runtime(proxy).ok()?
+            } else {
+                connect_socket_runtime(&socket_path).ok()?
+            };
             rpc::initialize(&mut reader, &mut writer).ok()?;
             let session = if session_id.is_empty() {
                 None
@@ -221,17 +254,24 @@ fn main() -> Result<(), Box<dyn Error>> {
         })
         .unwrap_or_else(|| ".".to_string());
 
-    if !cli.no_daemon {
-        if let Err(message) = daemon::ensure_daemon(&socket_path) {
-            return Err(io::Error::other(message).into());
+    let server_mode = host::ServerMode::parse(cli.server_mode.as_deref(), cli.no_daemon);
+    let mut proxy = host::spawn_proxy(server_mode, &socket_path).ok();
+    let (mut reader, mut writer) = if let Some(proxy) = proxy.as_mut() {
+        connect_proxy_runtime(proxy).map_err(|error| {
+            io::Error::other(format!("cannot connect through app proxy: {error}"))
+        })?
+    } else {
+        if !cli.no_daemon {
+            if let Err(message) = daemon::ensure_daemon(&socket_path) {
+                return Err(io::Error::other(message).into());
+            }
         }
-    }
-
-    let (mut reader, mut writer) = rpc::connect(&socket_path).map_err(|error| {
-        io::Error::other(format!(
-            "cannot connect to daemon at {socket_path}: {error}"
-        ))
-    })?;
+        connect_socket_runtime(&socket_path).map_err(|error| {
+            io::Error::other(format!(
+                "cannot connect to daemon at {socket_path}: {error}"
+            ))
+        })?
+    };
     let mut init = rpc::initialize(&mut reader, &mut writer).map_err(|error| {
         io::Error::other(format!(
             "daemon initialization failed at {socket_path}: {error}"
@@ -264,7 +304,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         daemon::ensure_daemon(&socket_path).map_err(|message| {
             io::Error::other(format!("could not restart daemon after setup: {message}"))
         })?;
-        (reader, writer) = rpc::connect(&socket_path).map_err(|error| {
+        (reader, writer) = connect_socket_runtime(&socket_path).map_err(|error| {
             io::Error::other(format!(
                 "cannot reconnect to restarted daemon at {socket_path}: {error}"
             ))
@@ -309,7 +349,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         if let Err(message) = daemon::ensure_daemon(&socket_path) {
             eprintln!("unagent: could not restart daemon: {message}");
         }
-        (reader, writer) = rpc::connect(&socket_path)?;
+        (reader, writer) = connect_socket_runtime(&socket_path)?;
         init = rpc::initialize(&mut reader, &mut writer)?;
         if daemon::needs_upgrade_restart(
             daemon::CLIENT_VERSION,
@@ -356,7 +396,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ratatui::crossterm::cursor::SetCursorStyle::BlinkingBlock
     )?;
 
-    let mut app = App::new(cwd, writer, attach);
+    let mut app = App::new(cwd, Box::new(writer), attach);
     app.set_server_capabilities(&init);
     app.avatar = avatar::load_installed();
     if kitty_img::supported() {
@@ -366,7 +406,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         app.handle_server_message(message);
     }
     app.refresh_commands();
-    let result = run(&mut terminal, &mut app, &rx, &tx, &socket_path);
+    let result = run(&mut terminal, &mut app, &rx, &tx, &socket_path, server_mode);
 
     // Remove the Kitty overlay before leaving the alternate screen.
     if app.kitty_sent.is_some() && kitty_img::supported() {
@@ -405,6 +445,7 @@ fn run(
     rx: &mpsc::Receiver<ConnectionEvent>,
     tx: &mpsc::Sender<ConnectionEvent>,
     socket_path: &str,
+    server_mode: host::ServerMode,
 ) -> Result<(), Box<dyn Error>> {
     // (column, row, in_composer, dragged)
     let mut mouse_press: Option<(u16, u16, bool, bool)> = None;
@@ -425,12 +466,18 @@ fn run(
                         reconnecting = true;
                         app.connection_status =
                             Some("● disconnected from daemon · reconnecting…".to_string());
+                        let reconnect_mode = if app.upgrade_status.is_some() {
+                            host::ServerMode::Shared
+                        } else {
+                            server_mode
+                        };
                         spawn_reconnect(
                             tx.clone(),
                             socket_path.to_string(),
                             app.cwd.clone(),
                             app.session_id.clone(),
                             app.last_seq,
+                            reconnect_mode,
                         );
                         dirty = true;
                     }
@@ -441,8 +488,9 @@ fn run(
                     attach,
                     pending,
                 } => {
-                    app.replace_writer(writer);
+                    app.replace_writer(Box::new(writer));
                     app.apply_reattach(attach);
+                    app.upgrade_status = None;
                     for message in pending {
                         app.handle_server_message(message);
                     }

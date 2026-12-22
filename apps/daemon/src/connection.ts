@@ -22,6 +22,7 @@ import {
   type ServerInfo,
 } from '@unagent/protocol';
 import type { SetupController } from './setup.ts';
+import { beginUpgrade } from './upgrade.ts';
 import type { SessionAttachmentRegistry } from './attachment-store.ts';
 import { putAttachment, resolveTurnAttachments } from './attachment-rpc.ts';
 import { assertOutputSchemaCompilable } from './output-schema-check.ts';
@@ -225,6 +226,7 @@ export class ClientConnection {
     'setup.status': () => this.requireSetupController().status(),
     'setup.test': (params) => this.requireSetupController().test(params.draft),
     'setup.save': (params) => this.requireSetupController().save(params.draft),
+    'server.beginUpgrade': (params) => beginUpgrade(this.peer, this.control, params),
     'daemon.shutdown': (params) => {
       const attachedClients = this.attachments?.clientCount ?? 0;
       // A non-forced request from a short-lived launcher must not kick live TUIs.

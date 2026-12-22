@@ -26,6 +26,7 @@ unagent [options] [session-id]
 unagent resume [session-id]
 unagent daemon stop [--force] [--socket <path>] [--data-dir <path>]
 unagent daemon restart [--force] [--socket <path>] [--data-dir <path>]
+unagent update [--source auto|github|package-manager] [--version <version>] [--force-restart]
 unagent-daemon [--version] [--data-dir <path>] [--socket <path>] [--settings <path>] [--profile <path>]
 ```
 
@@ -47,6 +48,7 @@ Run `unagent --help` for the built-in summary. For headless or embedded clients 
 | `resume [session-id]` | subcommand | — | `unagent resume` opens the session chooser; `unagent resume <id>` resumes that id directly. |
 | `daemon stop` | subcommand | — | Ask the running daemon to shut down gracefully. If no daemon is listening, exits successfully. Attached TUI clients block stopping unless `--force`; active turns always block it. |
 | `daemon restart` | subcommand | — | Stop the running daemon when needed, then start the current CLI's bundled daemon and wait until it accepts RPC connections. Also starts a stopped daemon. Supports `--force`, `--socket`, and `--data-dir`. |
+| `update` | subcommand | — | Update through the original install channel. `auto` uses the postinstall manifest and saved `~/.unAgent/install.json`, then falls back to PATH/shim detection; package-manager installs call npm/pnpm/yarn/bun, while standalone installs download the GitHub Release. Supports `--source github|package-manager`, `--version`, `--force-restart`, and `--wait`. |
 
 ### Examples
 
@@ -82,7 +84,18 @@ unagent --yolo-full
 
 # Use a private socket/pipe
 unagent --socket /tmp/my-unagent.sock
+
+# Update with the same package manager that installed unagent
+unagent update
+
+# Explicitly use the GitHub standalone release
+unagent update --source github
 ```
+
+The package postinstall records the installer in `dist/install.json`; the first
+update copies that fact to `~/.unAgent/install.json`. Existing installs without
+the marker still use runtime channel detection, and standalone layouts are
+recognized under `~/.unAgent/standalone/current`.
 
 ### cwd precedence
 

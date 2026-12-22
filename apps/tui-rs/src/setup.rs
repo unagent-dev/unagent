@@ -5,7 +5,7 @@
 //! setup-mode daemon through the same newline JSON-RPC request helper as the
 //! rest of the bootstrap.
 
-use std::io::{self, BufReader};
+use std::io::{self, BufRead, Write};
 
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::crossterm::execute;
@@ -18,7 +18,6 @@ use ratatui::widgets::{Block, Borders, Paragraph};
 use serde_json::{json, Value};
 
 use crate::rpc;
-use crate::transport::Stream;
 
 pub type SetupResult<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -530,7 +529,7 @@ fn clean_rpc_error(message: &str) -> String {
 }
 
 /// Fetch setup status, run the wizard, and return whether save succeeded.
-pub fn run_wizard(reader: &mut BufReader<Stream>, writer: &mut Stream) -> SetupResult<bool> {
+pub fn run_wizard<R: BufRead, W: Write>(reader: &mut R, writer: &mut W) -> SetupResult<bool> {
     let (status, _notifications) = rpc::request(reader, writer, 100, "setup.status", json!({}))?;
     let state = SetupState::from_status(status);
     run_terminal(reader, writer, state)
@@ -555,9 +554,9 @@ impl Drop for SetupTerminalGuard {
     }
 }
 
-fn run_terminal(
-    reader: &mut BufReader<Stream>,
-    writer: &mut Stream,
+fn run_terminal<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
     mut state: SetupState,
 ) -> SetupResult<bool> {
     enable_raw_mode()?;
@@ -572,10 +571,10 @@ fn run_terminal(
     run_event_loop(&mut terminal, reader, writer, &mut state)
 }
 
-fn run_event_loop(
+fn run_event_loop<R: BufRead, W: Write>(
     terminal: &mut Terminal<ratatui::backend::CrosstermBackend<io::Stdout>>,
-    reader: &mut BufReader<Stream>,
-    writer: &mut Stream,
+    reader: &mut R,
+    writer: &mut W,
     state: &mut SetupState,
 ) -> SetupResult<bool> {
     let mut next_id = 101_u64;
