@@ -81,7 +81,7 @@ const emptyIgnoredPaths = (): { files: Set<string>; directories: Set<string> } =
  * a git work tree, without git, or when git fails: search then simply covers
  * more.
  */
-const listIgnored = async (cwd: string): Promise<IgnoredPathSets> => {
+export const listIgnored = async (cwd: string): Promise<IgnoredPathSets> => {
   const workTreeRoot = await findGitWorkTreeRoot(cwd);
   const git = await findGit(cwd, workTreeRoot);
   if (git === null) return emptyIgnoredPaths();
@@ -113,6 +113,39 @@ const listIgnored = async (cwd: string): Promise<IgnoredPathSets> => {
           else ignored.files.add(relativePath);
         }
         resolveIgnored(ignored);
+      },
+    );
+  });
+};
+
+/**
+ * Files tracked by git under `cwd` (paths relative to it). rg does not consult
+ * the index, so a force-added file that matches .gitignore is skipped by rg; the
+ * glob path unions these to preserve the JS walker's tracked-file behavior.
+ * Empty outside a git work tree or without a safe git binary.
+ */
+export const listTrackedFiles = async (cwd: string): Promise<string[]> => {
+  const workTreeRoot = await findGitWorkTreeRoot(cwd);
+  const git = await findGit(cwd, workTreeRoot);
+  if (git === null) return [];
+  return new Promise((resolveTracked) => {
+    execFile(
+      git,
+      ['-c', 'core.fsmonitor=false', 'ls-files', '-z'],
+      { cwd, timeout: TIMEOUT_MS, maxBuffer: MAX_LIST_BYTES, windowsHide: true, env: gitEnv() },
+      (error, stdout) => {
+        if (error !== null) {
+          resolveTracked([]);
+          return;
+        }
+        const files: string[] = [];
+        for (const rawEntry of stdout.split('\0')) {
+          if (rawEntry === '') continue;
+          const absolute = resolve(cwd, rawEntry);
+          if (!isInside(cwd, absolute)) continue;
+          files.push(relative(cwd, absolute).split(sep).join('/'));
+        }
+        resolveTracked(files);
       },
     );
   });

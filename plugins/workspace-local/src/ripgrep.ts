@@ -33,6 +33,8 @@ export interface SearchWithRgOptions {
   pattern: string;
   /** Explicit path arguments; a concrete prefix scopes the scan and overrides ignore for it. */
   paths?: readonly string[];
+  /** Include hidden/ignored files (only safe when paths scope the scan to a named prefix). */
+  unrestricted?: boolean;
   /** Hard exclude globs, e.g. node_modules/.git. */
   extraGlobExcludes?: readonly string[];
   maxMatches?: number;
@@ -132,6 +134,7 @@ const buildArgs = (options: SearchWithRgOptions, attempt: Attempt): string[] => 
   if (attempt.sort) args.push('--sort', 'path');
   if (attempt.pcre2) args.push('--pcre2');
   args.push('-e', options.pattern);
+  if (options.unrestricted) args.push('--no-ignore', '--hidden');
   for (const exclude of options.extraGlobExcludes ?? []) args.push('--glob', exclude);
   // Positional paths come last; an explicit path overrides ignore/hidden for
   // that subtree and keeps the scan scoped to a concrete prefix.
@@ -269,3 +272,81 @@ export const searchWithRg = async (options: SearchWithRgOptions): Promise<RgMatc
   }
   return null;
 };
+
+export interface ListFilesOptions {
+  cwd: string;
+  /** Extra rg globs (e.g. the caller's pattern in relax mode). */
+  globs?: readonly string[];
+  /** Positional paths; a concrete prefix scopes the listing and overrides ignore. */
+  paths?: readonly string[];
+  /** Include hidden/ignored files (caller applies its own policy). */
+  unrestricted?: boolean;
+  extraGlobExcludes?: readonly string[];
+  signal?: AbortSignal;
+}
+
+/** `rg --files`; null means no usable binary or an invocation error. */
+export const listFilesWithRg = (options: ListFilesOptions): Promise<string[] | null> =>
+  new Promise((resolvePromise) => {
+    resolveRgBinary(options.cwd).then((binary) => {
+      if (binary === null) {
+        resolvePromise(null);
+        return;
+      }
+      const args = ['--files', '--sort', 'path', '--color', 'never'];
+      if (options.unrestricted) args.push('--no-ignore', '--hidden');
+      for (const glob of options.globs ?? []) args.push('--glob', glob);
+      for (const exclude of options.extraGlobExcludes ?? []) args.push('--glob', exclude);
+      for (const path of options.paths ?? []) args.push(path);
+
+      let child: ChildProcess;
+      try {
+        child = spawn(binary, args, {
+          cwd: options.cwd,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true,
+          env: process.env,
+        });
+      } catch {
+        resolvePromise(null);
+        return;
+      }
+
+      const files: string[] = [];
+      let buffer = '';
+      let settled = false;
+      const finish = (value: string[] | null): void => {
+        if (settled) return;
+        settled = true;
+        options.signal?.removeEventListener('abort', onAbort);
+        clearTimeout(timer);
+        resolvePromise(value);
+      };
+      const onAbort = (): void => {
+        child.kill('SIGKILL');
+        finish(files);
+      };
+      options.signal?.addEventListener('abort', onAbort, { once: true });
+      if (options.signal?.aborted) onAbort();
+      const timer = setTimeout(() => {
+        child.kill('SIGKILL');
+        finish(files);
+      }, 120_000);
+
+      child.stdout?.on('data', (chunk: Buffer) => {
+        buffer += chunk.toString('utf8');
+        let newline = buffer.indexOf('\n');
+        while (newline !== -1) {
+          const line = buffer.slice(0, newline).trim();
+          buffer = buffer.slice(newline + 1);
+          if (line) files.push(line.replaceAll('\\', '/'));
+          newline = buffer.indexOf('\n');
+        }
+      });
+      child.on('error', () => finish(null));
+      child.on('close', (code: number | null) => {
+        // 0/1 are fine (1 = no files); 2 is a bad argument.
+        finish(code === 2 ? null : files);
+      });
+    });
+  });

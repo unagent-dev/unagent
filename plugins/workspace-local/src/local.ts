@@ -1,9 +1,10 @@
 import { lstat, mkdir, readdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import { HarnessError, type DirEntry, type FsCapability, type FsGrepMatch, type FsGrepOptions, type WorkspaceProvider } from '@unagent/contracts';
-import { gitIgnoreFor } from './git-ignore.ts';
+import { gitIgnoreFor, listIgnored, listTrackedFiles } from './git-ignore.ts';
+import { explicitIgnoredPaths } from './ignore-pattern.ts';
 import { expandBraces, globToRegExp, walkGlob } from './glob.ts';
-import { searchWithRg } from './ripgrep.ts';
+import { listFilesWithRg, searchWithRg } from './ripgrep.ts';
 import { isInside, resolveInside, resolveInsideAny, resolveUnconfined } from './boundary.ts';
 import { localShell } from './shell.ts';
 import { DEFAULT_SANDBOX, type SandboxConfig } from './sandbox.ts';
@@ -36,6 +37,19 @@ const leadingLiteralPrefix = (pattern: string): string => {
   }
   return literal.join('/');
 };
+
+/** Whether the pattern explicitly reaches git-ignored entries (vs merely covering them by wildcard). */
+const patternReachesIgnored = async (root: string, pattern: string): Promise<boolean> => {
+  try {
+    const ignored = await listIgnored(root);
+    const explicit = explicitIgnoredPaths(pattern, ignored);
+    return explicit.files.size > 0 || explicit.directories.size > 0;
+  } catch {
+    return false;
+  }
+};
+
+const prefixIsHidden = (prefix: string): boolean => prefix.split('/').some((segment) => segment.startsWith('.'));
 
 /** Walks `cwd`, skipping dependency folders and whatever git ignores there. */
 const searchGlob = async (pattern: string, cwd: string): Promise<string[]> => {
@@ -98,6 +112,77 @@ const mapRgPath = async (root: string, rel: string, confined: boolean): Promise<
 };
 
 /**
+ * Fast glob via `rg --files`. rg does the parallel traversal and native
+ * ignore/hidden pruning; the custom brace/`**` matcher stays authoritative so
+ * semantics match walkGlob. The JS walker remains the fallback when rg is
+ * unavailable. A concrete literal prefix is passed as an explicit path (scopes
+ * and overrides ignore for that subtree); a magic-rooted pattern that explicitly
+ * names ignored trees runs unfiltered-by-ignore. Tracked files rg would hide
+ * under a gitignore rule are unioned to preserve the walker's behavior.
+ */
+const ancestorDirectories = (files: readonly string[]): Set<string> => {
+  const directories = new Set<string>();
+  for (const file of files) {
+    const parts = file.split('/');
+    for (let i = 1; i < parts.length; i += 1) directories.add(parts.slice(0, i).join('/'));
+  }
+  return directories;
+};
+
+/** Choose the rg --files scope/flags for a glob and return relative paths. */
+const listRgGlobFiles = async (
+  root: string,
+  prefix: string,
+  relax: boolean,
+): Promise<string[] | null> => {
+  if (prefix === '') {
+    return listFilesWithRg({ cwd: root, unrestricted: relax, extraGlobExcludes: HARD_RG_EXCLUDES });
+  }
+  const exists = await lstat(join(root, prefix)).catch(() => null);
+  if (exists === null) return [];
+  // Scope to the named prefix; drop ignore/hidden only when needed so broad
+  // non-ignored prefixes keep huge trees (e.g. worktree copies) pruned.
+  return listFilesWithRg({
+    cwd: root,
+    paths: [prefix],
+    unrestricted: relax || prefixIsHidden(prefix),
+    extraGlobExcludes: HARD_RG_EXCLUDES,
+  });
+};
+
+const globViaRg = async (pattern: string, root: string, confined: boolean): Promise<string[] | null> => {
+  if (confined) assertRelativePattern(pattern);
+  if (isAbsolute(pattern)) return null; // unconfined absolute re-rooting stays on the JS path
+
+  const predicate = globPredicate(pattern);
+  const prefix = leadingLiteralPrefix(pattern);
+  const relax = await patternReachesIgnored(root, pattern);
+  const rels = await listRgGlobFiles(root, prefix, relax);
+  if (rels === null) return null;
+
+  const matched = new Set<string>();
+  const addIfMatch = (rel: string): void => {
+    if (!isIgnored(rel) && predicate(rel)) matched.add(rel);
+  };
+  rels.forEach(addIfMatch);
+  // rg --files lists files only; walkGlob also returns matching directories
+  // (e.g. the exact brace pattern `{dist,build}`).
+  for (const directory of ancestorDirectories(rels)) {
+    if (predicate(directory)) matched.add(directory);
+  }
+  // rg has no index awareness: keep force-tracked files that match .gitignore.
+  const tracked = await listTrackedFiles(root).catch(() => []);
+  tracked.forEach(addIfMatch);
+
+  const mapped: string[] = [];
+  for (const rel of matched) {
+    const out = await mapRgPath(root, rel, confined);
+    if (out !== null) mapped.push(out);
+  }
+  return mapped.sort();
+};
+
+/**
  * Ripgrep-backed content search. Null signals "use the JS scan fallback"
  * (rg missing, pattern unsupported, or an absolute/`..` glob that the JS
  * path handles with its workspace boundary).
@@ -122,12 +207,13 @@ const grepViaRg = async (root: string, confined: boolean, options: FsGrepOptions
   }
   const predicate = globPredicate(glob);
   const prefix = leadingLiteralPrefix(glob);
-  // A concrete prefix both scopes the scan and overrides ignore/hidden for it.
+  // A concrete prefix both scopes the scan and may override ignore for it.
   const paths = prefix !== '' ? [prefix] : undefined;
   if (prefix !== '') {
     const exists = await lstat(join(root, prefix)).catch(() => null);
     if (exists === null) return [];
   }
+  const relax = await patternReachesIgnored(root, glob);
   const matches = await searchWithRg({
     cwd: root,
     pattern: options.pattern,
@@ -136,6 +222,7 @@ const grepViaRg = async (root: string, confined: boolean, options: FsGrepOptions
     signal: options.signal,
     pathAllowed: predicate,
     paths,
+    unrestricted: prefix !== '' && (relax || prefixIsHidden(prefix)),
   });
   if (matches === null) return null;
 
@@ -172,6 +259,8 @@ const localFs = (root: string, readRoots: readonly string[] = [], options: { con
     await writeFile(target, text);
   },
   async glob(pattern) {
+    const fast = await globViaRg(pattern, root, confined).catch(() => null);
+    if (fast !== null) return fast;
     return confined ? globConfined(pattern, root) : globUnconfined(pattern, root);
   },
   async grep(options) {
