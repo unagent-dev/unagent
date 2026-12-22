@@ -91,8 +91,9 @@ export const listFilesWithRg = (options: ListFilesOptions): Promise<string[] | n
       child.on('close', (code: number | null) => {
         ingest(decoder.end());
         if (buffer) files.push(normalizePath(buffer));
-        // 0/1 are fine (1 = no files); 2 is an argument error.
-        finish(code === 2 ? null : files);
+        // 0/1 are fine (1 = no files). Exit 2 with no output is an argument
+        // error -> signal fallback; with partial output keep rg's best effort.
+        finish(code === 2 && files.length === 0 ? null : files);
       });
     });
   });

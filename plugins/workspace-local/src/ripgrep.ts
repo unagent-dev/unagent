@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pathDirs } from './shell-platform.ts';
 import { isInside } from './boundary.ts';
+import { findGitWorkTreeRoot } from './git-ignore.ts';
 
 /**
  * Ripgrep-backed content search and file listing. The dependency-free JS scan
@@ -74,16 +75,17 @@ const executableFile = async (file: string): Promise<boolean> => {
 const isAbsoluteLike = (p: string): boolean =>
   isWindows ? /^[a-zA-Z]:[\\/]/.test(p) || p.startsWith('\\\\') : p.startsWith('/');
 
-const findOnPath = async (protectRoot?: string): Promise<string | null> => {
+const findOnPath = async (protectedRoots: readonly (string | null | undefined)[]): Promise<string | null> => {
+  const roots = protectedRoots.filter((r): r is string => Boolean(r));
   const name = exeName;
   for (const dir of pathDirs(process.env.PATH)) {
     if (!dir || !isAbsoluteLike(dir)) continue;
     const file = join(dir, name);
     if (!(await executableFile(file))) continue;
-    if (protectRoot) {
-      const resolved = await realpath(file).catch(() => null);
-      if (resolved !== null && isInside(protectRoot, resolved)) continue;
-    }
+    const resolved = await realpath(file).catch(() => null);
+    // Match the git resolver: never trust a binary inside the workspace or its
+    // enclosing git work tree (the session root may be a subdirectory).
+    if (resolved && roots.some((root) => isInside(root, resolved))) continue;
     return file;
   }
   return null;
@@ -127,7 +129,8 @@ export const resolveRgBinary = async (protectRoot?: string): Promise<string | nu
   }
   const preferred = await resolvePreferred();
   if (preferred) return preferred;
-  return findOnPath(protectRoot);
+  const worktreeRoot = protectRoot ? await findGitWorkTreeRoot(protectRoot).catch(() => null) : null;
+  return findOnPath([protectRoot, worktreeRoot]);
 };
 
 /** Test hook: forget the memoized preferred resolution. */
@@ -141,9 +144,9 @@ interface Attempt {
 }
 
 const buildContentArgs = (options: SearchWithRgOptions, attempt: Attempt): string[] => {
-  // `--no-unicode` aligns \w/\d/... with the tool's `new RegExp(pattern)`
-  // (no `u` flag => ASCII word/digit classes).
-  const args = ['--color', 'never', '--no-config', '--no-unicode', '--json'];
+  // Keep rg's default Unicode mode so `.`/char classes match non-ASCII text;
+  // the tool re-validates each line with its own (non-u) JS regex.
+  const args = ['--color', 'never', '--no-config', '--json'];
   if (attempt.sort) args.push('--sort', 'path');
   if (attempt.pcre2) args.push('--pcre2');
   args.push('-e', options.pattern);
@@ -267,7 +270,7 @@ const spawnRg = (binary: string, args: string[], options: SearchWithRgOptions): 
       if (code === 2) {
         const badInvocation =
           matches.length === 0 &&
-          /regex parse error|unrecognized|unexpected argument|unknown option|invalid value|PCRE2/i.test(stderr);
+          /regex|parse|literal|unrecognized|unexpected|unknown option|invalid value|PCRE2|flag|argument/i.test(stderr);
         finish({ matches, invalidInvocation: badInvocation, spawnFailed: false });
         return;
       }

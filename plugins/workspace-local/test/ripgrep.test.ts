@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -100,5 +101,30 @@ describe('ripgrep backend', () => {
     expect(await fs.glob('./**/*.ts')).toEqual(['src/a.ts']);
     const matches = await fs.grep?.({ pattern: 'needle', glob: './**/*.ts' });
     expect(matches?.map((m) => m.path)).toEqual(['src/a.ts']);
+  });
+
+  it('matches non-ASCII text with dot patterns', async () => {
+    if (!(await resolveRgBinary())) return;
+    const root = await createTree({ 'u.txt': '中\n' });
+    const { fs } = await createLocalWorkspace().open(root);
+    const matches = await fs.grep?.({ pattern: '^.$', glob: 'u.txt' });
+    expect(matches?.map((m) => m.path)).toEqual(['u.txt']);
+  });
+
+  it('does not leak ignored files through a broad alternative in a brace pattern', async () => {
+    const root = await createTree({
+      '.gitignore': 'dist/\n.env\n',
+      '.env': 'SECRET=1\n',
+      'dist/a.js': 'needle\n',
+      'src/b.ts': 'needle\n',
+    });
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    const { fs } = await createLocalWorkspace().open(root);
+    const files = await fs.glob('{dist/**,**/*}');
+    expect(files).not.toContain('.env');
+    expect(files).toContain('dist/a.js');
+    expect(files).toContain('src/b.ts');
+    const secrets = await fs.grep?.({ pattern: 'SECRET', glob: '{dist/**,**/*}' });
+    expect(secrets ?? []).toEqual([]);
   });
 });

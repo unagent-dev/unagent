@@ -59,6 +59,23 @@ const patternReachesIgnored = async (root: string, pattern: string): Promise<boo
 
 const prefixIsHidden = (prefix: string): boolean => prefix.split('/').some((segment) => segment.startsWith('.'));
 
+/**
+ * Flat-list counterpart of the entry-oriented `gitIgnoreFor` predicate: replay
+ * the walk's pruning decision across each ancestor of a file path. Used when rg
+ * was run with ignore disabled for an explicitly-named ignored tree, so a broad
+ * alternative in the same brace pattern cannot leak other ignored files.
+ */
+const flatGitIgnored = async (root: string, pattern: string): Promise<(rel: string) => boolean> => {
+  const entryIgnored = await gitIgnoreFor(root, pattern);
+  return (rel: string): boolean => {
+    const parts = rel.split('/');
+    for (let i = 1; i <= parts.length; i += 1) {
+      if (entryIgnored(parts.slice(0, i).join('/'))) return true;
+    }
+    return false;
+  };
+};
+
 type RgScopePlan =
   | { status: 'proceed'; glob: string; prefix: string }
   | { status: 'empty' }
@@ -199,18 +216,21 @@ const globViaRg = async (rawPattern: string, root: string, confined: boolean): P
 
   const predicate = globPredicate(pattern);
   const relax = await patternReachesIgnored(root, pattern);
+  const rootRelax = prefix === '' && relax;
   const rels = await listRgGlobFiles(root, prefix, relax);
   if (rels === null) return null;
+  const gitIgnoredFlat = rootRelax ? await flatGitIgnored(root, pattern) : () => false;
 
   const matched = new Set<string>();
   const addIfMatch = (rel: string): void => {
-    if (!isIgnored(rel) && predicate(rel)) matched.add(rel);
+    if (isIgnored(rel) || gitIgnoredFlat(rel)) return;
+    if (predicate(rel)) matched.add(rel);
   };
   rels.forEach(addIfMatch);
   // rg --files lists files only; walkGlob also returns matching directories
   // (e.g. the exact brace pattern `{dist,build}`).
   for (const directory of ancestorDirectories(rels)) {
-    if (!isIgnored(directory) && predicate(directory)) matched.add(directory);
+    if (!isIgnored(directory) && !gitIgnoredFlat(directory) && predicate(directory)) matched.add(directory);
   }
   // rg has no index awareness: keep force-tracked files that match .gitignore.
   const tracked = await listTrackedFiles(root).catch(() => []);
@@ -246,13 +266,15 @@ const grepViaRg = async (root: string, confined: boolean, options: FsGrepOptions
   const predicate = globPredicate(glob);
   const paths = prefix !== '' ? [prefix] : undefined;
   const relax = await patternReachesIgnored(root, glob);
+  const rootRelax = prefix === '' && relax;
+  const gitIgnoredFlat = rootRelax ? await flatGitIgnored(root, glob) : () => false;
   const matches = await searchWithRg({
     cwd: root,
     pattern: options.pattern,
     extraGlobExcludes: HARD_RG_EXCLUDES,
     maxMatches: options.maxMatches ?? 200,
     signal: options.signal,
-    pathAllowed: (rel) => !isIgnored(rel) && predicate(rel),
+    pathAllowed: (rel) => !isIgnored(rel) && !gitIgnoredFlat(rel) && predicate(rel),
     paths,
     // Mirror glob: magic-rooted explicit-ignore patterns relax at root; a named
     // prefix relaxes only when hidden or explicitly reaching ignored entries.
