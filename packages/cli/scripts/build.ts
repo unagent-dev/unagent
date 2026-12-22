@@ -22,6 +22,7 @@ await mkdir(dist, { recursive: true });
 // install.json is created by the installed package's postinstall hook. Never
 // ship a manifest recorded on the maintainer/build machine.
 rmSync(join(dist, 'install.json'), { force: true });
+rmSync(join(dist, 'postinstall.mjs'), { force: true });
 
 // Externalize every bare third-party specifier (including subpaths) while
 // bundling the @unagent/* workspace sources and relative imports.
@@ -94,18 +95,6 @@ await build({
   legalComments: 'none',
 });
 chmodSync(join(dist, 'upgrade-supervisor.mjs'), 0o755);
-console.log('[cli] bundling postinstall -> dist/postinstall.mjs');
-await build({
-  entryPoints: [join(cliRoot, 'scripts/postinstall.ts')],
-  outfile: join(dist, 'postinstall.mjs'),
-  bundle: true,
-  format: 'esm',
-  platform: 'node',
-  target: 'node20',
-  logLevel: 'info',
-  legalComments: 'none',
-});
-
 console.log('[cli] bundling launcher -> dist/unagent.mjs');
 await build({
   entryPoints: [join(cliRoot, 'bin/unagent.ts')],
