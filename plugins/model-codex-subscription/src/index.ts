@@ -1,6 +1,7 @@
 import { configObject, definePlugin, modelKeyFor, type DiscoveredModel, type ModelSource } from '@unagent/contracts';
 import { CODEX_DEFAULT_BASE_URL } from './codex-auth.ts';
 import { DEFAULT_CODEX_CLIENT_VERSION, listCodexModels } from './codex-models.ts';
+import { createCodexProxyFetch } from './codex-proxy.ts';
 import { CodexSubscriptionProvider } from './provider.ts';
 
 export { CodexSubscriptionProvider } from './provider.ts';
@@ -18,6 +19,7 @@ export interface ModelCodexSubscriptionConfig {
   authFile: string | null;
   reasoningEffort: string | null;
   originator: string;
+  proxyUrl: string | null;
 }
 
 export const modelCodexSubscription = definePlugin<ModelCodexSubscriptionConfig>({
@@ -30,7 +32,8 @@ export const modelCodexSubscription = definePlugin<ModelCodexSubscriptionConfig>
     const authFile = typeof config.authFile === 'string' && config.authFile.trim() !== '' ? config.authFile.trim() : null;
     const reasoningEffort = typeof config.reasoningEffort === 'string' && config.reasoningEffort.trim() !== '' ? config.reasoningEffort.trim() : null;
     const originator = typeof config.originator === 'string' && config.originator.trim() !== '' ? config.originator.trim() : 'codex_cli_rs';
-    return { model, baseUrl, authFile, reasoningEffort, originator };
+    const proxyUrl = typeof config.proxyUrl === 'string' && config.proxyUrl.trim() !== '' ? config.proxyUrl.trim() : null;
+    return { model, baseUrl, authFile, reasoningEffort, originator, proxyUrl };
   },
   apply(ctx, config) {
     ctx.provide('model', new CodexSubscriptionProvider({
@@ -39,6 +42,7 @@ export const modelCodexSubscription = definePlugin<ModelCodexSubscriptionConfig>
       ...(config.authFile === null ? {} : { authFile: config.authFile }),
       reasoningEffort: config.reasoningEffort,
       originator: config.originator,
+      fetch: createCodexProxyFetch(config.proxyUrl ?? undefined),
     }));
   },
 });
@@ -47,6 +51,7 @@ export interface CodexSourceConfig {
   authFile: string | null;
   baseUrl: string;
   clientVersion: string;
+  proxyUrl: string | null;
 }
 
 /** ModelSource that lists every Codex model the subscription account can access. */
@@ -60,9 +65,11 @@ export const codexModelSource = definePlugin<CodexSourceConfig>({
       authFile: typeof config.authFile === 'string' && config.authFile.trim() !== '' ? config.authFile.trim() : null,
       baseUrl: typeof config.baseUrl === 'string' && config.baseUrl.trim() !== '' ? config.baseUrl.trim() : CODEX_DEFAULT_BASE_URL,
       clientVersion: typeof config.clientVersion === 'string' && config.clientVersion.trim() !== '' ? config.clientVersion.trim() : DEFAULT_CODEX_CLIENT_VERSION,
+      proxyUrl: typeof config.proxyUrl === 'string' && config.proxyUrl.trim() !== '' ? config.proxyUrl.trim() : null,
     };
   },
   apply(ctx, config) {
+    const proxyFetch = createCodexProxyFetch(config.proxyUrl ?? undefined);
     const source: ModelSource = {
       async list(): Promise<DiscoveredModel[]> {
         try {
@@ -70,6 +77,7 @@ export const codexModelSource = definePlugin<CodexSourceConfig>({
             ...(config.authFile === null ? {} : { authFile: config.authFile }),
             baseUrl: config.baseUrl,
             clientVersion: config.clientVersion,
+            fetchImpl: proxyFetch,
           });
           return models.map((m) => ({
             name: modelKeyFor('codex', m.id),

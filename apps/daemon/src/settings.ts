@@ -216,13 +216,21 @@ export const parseSettings = (file: string, text: string, env: NodeJS.ProcessEnv
   // built-in Codex endpoint (selection only; no login discovery).
   const virtualProviders = codexDetection.codexAutoDetect === false ? [builtinCodexProvider] : [];
   const { models, selectedModel, selectedEffort, providers } = readModels(file, root, BUILTIN_PLUGINS, legacy, virtualProviders);
+  // A Codex-only proxy is injected into every Codex plugin config in memory so
+  // the provider/auth/catalog fetch all use it. It is never persisted.
+  const codexProxyUrl = codexDetection.codexProxyUrl;
+  const resolvedModels = codexProxyUrl === undefined
+    ? models
+    : models.map((entry) => (entry.plugin === 'model-codex-subscription'
+      ? { ...entry, config: { ...entry.config, proxyUrl: codexProxyUrl } }
+      : entry));
   const agents = readAgentExtras(file, root, BUILTIN_PLUGINS);
   const agentLimits = readAgentLimits(file, root.agent);
   const steer = readSteerSettings(file, root.steer);
   const mcp = readMcpServers(file, root.mcp, env);
   const memory = readMemorySettings(file, root.memory);
   return {
-    models, selectedModel, ...(selectedEffort === undefined ? {} : { selectedEffort }), approval: readApproval(file, root.approval), sandbox: readSandbox(file, root.sandbox), memory, ...codexDetection,
+    models: resolvedModels, selectedModel, ...(selectedEffort === undefined ? {} : { selectedEffort }), approval: readApproval(file, root.approval), sandbox: readSandbox(file, root.sandbox), memory, ...codexDetection,
     ...(agents === undefined ? {} : { agents }),
     ...agentLimits,
     ...(steer === undefined ? {} : { steer }),

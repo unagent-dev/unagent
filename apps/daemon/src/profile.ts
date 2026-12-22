@@ -218,6 +218,8 @@ export const discoveryPluginEntries = (dataDir: string, settings: Settings): Plu
       config: {
         ...(typeof cfg.authFile === 'string' ? { authFile: cfg.authFile } : {}),
         ...(typeof cfg.baseUrl === 'string' ? { baseUrl: cfg.baseUrl } : {}),
+        // Undefined when no Codex proxy is set; the plugin treats it as absent.
+        proxyUrl: settings.codexProxyUrl,
       },
     });
   }

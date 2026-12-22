@@ -404,6 +404,9 @@ importers:
       '@unagent/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      undici:
+        specifier: ^6.29.2
+        version: 6.29.2
     devDependencies:
       '@unagent/kernel':
         specifier: workspace:*

@@ -127,9 +127,9 @@ export const SETTINGS_REFERENCE_TEMPLATE = `# ==================================
 # # reasoning_effort = "high"
 # [selected_model]
 # name = "codex"
-# A local codex login adds its account models to /model and start_agent. To opt out:
+# A local codex login adds its models to /model. The strict [codex] table takes auto_detect (bool) and proxy_url:
 # [codex]
-# auto_detect = false  # strict: unknown [codex] keys or non-boolean values are config errors
+# auto_detect = false  # proxy_url = "http://127.0.0.1:1086" sets a Codex-only proxy that beats global [network]; bare host:port -> http://, and UNAGENT_CODEX_PROXY overrides it
 
 # One-off overrides without editing this file (override the SELECTED model):
 #   UNAGENT_MODEL_BASE_URL  - override base_url
