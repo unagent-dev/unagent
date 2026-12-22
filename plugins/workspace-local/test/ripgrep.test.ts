@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -30,6 +30,7 @@ describe('ripgrep backend', () => {
   }, 15000);
 
   it('searches content', async () => {
+    if (!(await resolveRgBinary())) return; // environments without rg rely on the JS fallback
     const root = await createTree({ 'src/a.ts': 'const needle = 1;\n', 'src/b.txt': 'nothing here\n' });
     const matches = await searchWithRg({ cwd: root, pattern: 'needle', maxMatches: 20 });
     expect(matches).not.toBeNull();
@@ -59,5 +60,45 @@ describe('ripgrep backend', () => {
     const { fs } = await createLocalWorkspace().open(root);
     const result = await fs.grep?.({ pattern: 'needle', glob: 'does-not-exist/**' });
     expect(result).toEqual([]);
+  });
+
+  it('hard-skips node_modules/.git even when the pattern names them explicitly', async () => {
+    const root = await createTree({
+      'node_modules/pkg/index.js': 'needle in dep\n',
+      '.git/config': 'needle in git\n',
+      'src/a.ts': 'needle in source\n',
+    });
+    const { fs } = await createLocalWorkspace().open(root);
+    expect(await fs.grep?.({ pattern: 'needle', glob: 'node_modules/**' })).toEqual([]);
+    expect(await fs.grep?.({ pattern: 'needle', glob: '.git/**' })).toEqual([]);
+    expect(await fs.glob('node_modules/**')).toEqual([]);
+    expect(await fs.glob('.git/**')).toEqual([]);
+    const normal = await fs.grep?.({ pattern: 'needle' });
+    expect(normal?.map((m) => m.path)).toEqual(['src/a.ts']);
+  });
+
+  it('does not follow an escaping symlink prefix in confined mode', async () => {
+    const parent = await mkdtemp(join(tmpdir(), 'unagent-link-'));
+    dirs.push(parent);
+    const outside = join(parent, 'outside');
+    const workspace = join(parent, 'workspace');
+    await mkdir(outside, { recursive: true });
+    await mkdir(workspace, { recursive: true });
+    await writeFile(join(outside, 'secret.txt'), 'needle-secret\n');
+    await symlink(join('..', 'outside'), join(workspace, 'link'));
+
+    const { fs } = await createLocalWorkspace().open(workspace);
+    // The rg fast path must refuse the escaping prefix and signal the safe JS fallback.
+    expect(await fs.grep?.({ pattern: 'needle-secret', glob: 'link/**' })).toBeNull();
+    // The capability glob itself falls back and never lists the sibling file.
+    expect(await fs.glob('link/**')).toEqual([]);
+  });
+
+  it('normalizes a leading ./ glob prefix', async () => {
+    const root = await createTree({ 'src/a.ts': 'needle\n' });
+    const { fs } = await createLocalWorkspace().open(root);
+    expect(await fs.glob('./**/*.ts')).toEqual(['src/a.ts']);
+    const matches = await fs.grep?.({ pattern: 'needle', glob: './**/*.ts' });
+    expect(matches?.map((m) => m.path)).toEqual(['src/a.ts']);
   });
 });
