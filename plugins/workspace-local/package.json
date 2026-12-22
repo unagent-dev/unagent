@@ -4,5 +4,8 @@
   "private": true,
   "type": "module",
   "exports": { ".": "./src/index.ts" },
-  "dependencies": { "@unagent/contracts": "workspace:*" }
+  "dependencies": {
+    "@unagent/contracts": "workspace:*",
+    "@vscode/ripgrep": "^1.18.0"
+  }
 }

@@ -12,6 +12,27 @@ export interface DirEntry {
   size?: number;
 }
 
+/** One content match returned by a native (ripgrep-backed) search. */
+export interface FsGrepMatch {
+  /** Workspace-relative path, or absolute for an unconfined full-access fs. */
+  path: string;
+  /** 1-based line number. */
+  line: number;
+  /** Raw line text without its line terminator. */
+  text: string;
+}
+
+export interface FsGrepOptions {
+  /** JavaScript regex source (the tool validates/compiles it with `new RegExp`). */
+  pattern: string;
+  /** Optional custom glob filter, same syntax as {@link FsCapability.glob}. */
+  glob?: string;
+  /** Maximum matches to return; the caller caps output itself too. */
+  maxMatches?: number;
+  /** Abort signal from the turn; the native child is killed on abort. */
+  signal?: AbortSignal;
+}
+
 export interface FsCapability {
   /** Resolves a path against the workspace; throws WorkspaceEscapeError when it leaves the workspace. */
   resolve(path: string): Promise<string>;
@@ -26,6 +47,13 @@ export interface FsCapability {
   writeText(path: string, text: string): Promise<void>;
   /** Lists files (relative to the workspace root) whose path matches a glob pattern. */
   glob(pattern: string): Promise<string[]>;
+  /**
+   * Native fast content search (ripgrep when bundled/available). Resolves to
+   * `null` when no native engine can run or the pattern cannot be evaluated, so
+   * the caller can fall back to its own JS scan. Returns an empty array when
+   * the engine ran but found nothing.
+   */
+  grep?(options: FsGrepOptions): Promise<FsGrepMatch[] | null>;
   /** One directory level inside the workspace; optional, so simple workspaces need not provide it. */
   list?(path: string): Promise<DirEntry[]>;
 }

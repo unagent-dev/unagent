@@ -1,14 +1,41 @@
 import { lstat, mkdir, readdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative } from 'node:path';
-import { HarnessError, type DirEntry, type FsCapability, type WorkspaceProvider } from '@unagent/contracts';
+import { HarnessError, type DirEntry, type FsCapability, type FsGrepMatch, type FsGrepOptions, type WorkspaceProvider } from '@unagent/contracts';
 import { gitIgnoreFor } from './git-ignore.ts';
-import { walkGlob } from './glob.ts';
+import { expandBraces, globToRegExp, walkGlob } from './glob.ts';
+import { searchWithRg } from './ripgrep.ts';
 import { isInside, resolveInside, resolveInsideAny, resolveUnconfined } from './boundary.ts';
 import { localShell } from './shell.ts';
 import { DEFAULT_SANDBOX, type SandboxConfig } from './sandbox.ts';
 
 const IGNORED_DIRS = new Set(['node_modules', '.git']);
 const isIgnored = (path: string): boolean => path.split(/[\\/]/).some((segment) => IGNORED_DIRS.has(segment));
+
+/** Always prune dependency/VCS trees even when rg itself would not. */
+const HARD_RG_EXCLUDES = ['!**/node_modules', '!**/.git'] as const;
+
+/** Compile a (possibly braced) custom glob to a path predicate. */
+const globPredicate = (pattern: string): ((relativePath: string) => boolean) => {
+  const regexps = expandBraces(pattern).map(globToRegExp);
+  return (relativePath) => regexps.some((re) => re.test(relativePath));
+};
+
+/**
+ * Longest leading path prefix made entirely of literal segments. A concrete
+ * prefix (e.g. `dist` from a recursive dist glob, or `.unAgent/settings.toml`)
+ * is passed to rg as an explicit path, which scopes the scan and bypasses
+ * ignore/hidden pruning for that subtree. Patterns whose first segment is magic
+ * (such as a recursive TypeScript glob) yield an empty prefix.
+ */
+const leadingLiteralPrefix = (pattern: string): string => {
+  const segments = pattern.split('/');
+  const literal: string[] = [];
+  for (const segment of segments) {
+    if (segment === '' || segment.includes('*') || segment.includes('?') || segment.includes('[') || segment.includes('{')) break;
+    literal.push(segment);
+  }
+  return literal.join('/');
+};
 
 /** Walks `cwd`, skipping dependency folders and whatever git ignores there. */
 const searchGlob = async (pattern: string, cwd: string): Promise<string[]> => {
@@ -60,6 +87,67 @@ const globUnconfined = async (pattern: string, root: string): Promise<string[]> 
   return matches.sort();
 };
 
+const mapRgPath = async (root: string, rel: string, confined: boolean): Promise<string | null> => {
+  const absolute = join(root, rel);
+  const real = await realpath(absolute).catch(() => null);
+  if (confined) {
+    if (real === null || !isInside(root, real)) return null;
+    return relative(root, absolute);
+  }
+  return real ?? absolute;
+};
+
+/**
+ * Ripgrep-backed content search. Null signals "use the JS scan fallback"
+ * (rg missing, pattern unsupported, or an absolute/`..` glob that the JS
+ * path handles with its workspace boundary).
+ *
+ * Performance strategy: a broad pattern with no concrete prefix (a recursive
+ * TypeScript glob) runs rg with its native ignore/hidden pruning, which is
+ * what makes a HOME workspace fast. When the glob literally names a prefix
+ * (`dist` under a recursive glob, or `.unAgent/settings.toml`), that prefix is
+ * passed as an explicit path argument: rg scopes to the subtree and searches
+ * it even if ignored/hidden. The custom glob is still applied as a post-filter
+ * so brace/recursive semantics stay identical to the JS matcher.
+ */
+const grepViaRg = async (root: string, confined: boolean, options: FsGrepOptions): Promise<FsGrepMatch[] | null> => {
+  const glob = options.glob ?? '**/*';
+  if (isAbsolute(glob)) return null;
+  if (confined) {
+    try {
+      assertRelativePattern(glob);
+    } catch {
+      return null;
+    }
+  }
+  const predicate = globPredicate(glob);
+  const prefix = leadingLiteralPrefix(glob);
+  // A concrete prefix both scopes the scan and overrides ignore/hidden for it.
+  const paths = prefix !== '' ? [prefix] : undefined;
+  if (prefix !== '') {
+    const exists = await lstat(join(root, prefix)).catch(() => null);
+    if (exists === null) return [];
+  }
+  const matches = await searchWithRg({
+    cwd: root,
+    pattern: options.pattern,
+    extraGlobExcludes: HARD_RG_EXCLUDES,
+    maxMatches: options.maxMatches ?? 200,
+    signal: options.signal,
+    pathAllowed: predicate,
+    paths,
+  });
+  if (matches === null) return null;
+
+  const out: FsGrepMatch[] = [];
+  for (const match of matches) {
+    const path = await mapRgPath(root, match.path, confined);
+    if (path === null) continue;
+    out.push({ path, line: match.line, text: match.text });
+  }
+  return out;
+};
+
 const localFs = (root: string, readRoots: readonly string[] = [], options: { confined?: boolean } = {}): FsCapability => {
   const confined = options.confined !== false;
   const roots = [root, ...readRoots];
@@ -85,6 +173,9 @@ const localFs = (root: string, readRoots: readonly string[] = [], options: { con
   },
   async glob(pattern) {
     return confined ? globConfined(pattern, root) : globUnconfined(pattern, root);
+  },
+  async grep(options) {
+    return grepViaRg(root, confined, options);
   },
   async list(path) {
     const dir = await resolveWrite(path);
