@@ -1,4 +1,4 @@
-import { modelChoiceLabel, modelNameFor, type CommandContext, type CommandDefinition, type CommandResult, type MenuItem, type ModelChoice } from '@unagent/contracts';
+import { modelChoiceLabel, modelNameFor, type CommandContext, type CommandDefinition, type CommandResult, type MenuItem, type ModelChoice, type ModelProviderStatus } from '@unagent/contracts';
 
 const DEFAULT_EFFORT = '--default';
 const USAGE = `usage: /model [<name> [<effort>]]`;
@@ -47,9 +47,44 @@ const item = (choice: ModelChoice, current: string, effort: string | null | unde
 /** Provider names in the order the directory lists them, so the tabs follow the settings file. */
 const providersOf = (models: readonly ModelChoice[]): string[] => [...new Set(models.map((choice) => choice.provider))];
 
-const tabbed = (models: readonly ModelChoice[], current: string, provider: string, effort: string | null | undefined): CommandResult => {
-  const providers = providersOf(models);
+/** Tabs include providers that are still loading or failed, even before their models arrive. */
+const tabProviders = (models: readonly ModelChoice[], statuses: readonly { name: string }[]): string[] =>
+  [...new Set([...statuses.map((status) => status.name), ...providersOf(models)])];
+
+const statusItems = (
+  provider: string,
+  status: { state: string; error?: string; stale?: boolean } | undefined,
+): MenuItem[] => {
+  const rows: MenuItem[] = [];
+  if (status?.state === 'loading') {
+    rows.push({ label: `Loading models from ${provider}…`, tone: 'muted', loading: true });
+  } else if (status?.state === 'error') {
+    rows.push({ label: `Failed to load ${provider}: ${status.error ?? 'unknown error'}`, tone: 'error' });
+    if (status.stale) rows.push({ label: 'Showing the last cached models.', tone: 'warn' });
+  } else if (status?.stale) {
+    rows.push({ label: `Live fetch failed; showing cached models: ${status.error ?? 'error'}`, tone: 'warn' });
+  }
+  rows.push({ label: `↻ Reload ${provider}`, tone: 'muted', command: `model reload ${provider}` });
+  return rows;
+};
+
+const tabbed = (
+  models: readonly ModelChoice[],
+  current: string,
+  provider: string,
+  effort: string | null | undefined,
+  statuses: readonly ModelProviderStatus[] = [],
+): CommandResult => {
+  const providers = tabProviders(models, statuses);
   const here = models.filter((choice) => choice.provider === provider);
+  const status = statuses.find((item) => item.name === provider);
+  const items: MenuItem[] = [
+    ...here.map((choice) => item(choice, current, effort)),
+    ...statusItems(provider, status),
+  ];
+  const lines = [`${here.length} model${here.length === 1 ? '' : 's'} on ${provider} · Enter switches · type to filter · r reloads this provider`];
+  if (status?.state === 'loading') lines.push(`Loading ${provider}…`);
+  if (status?.state === 'error' && status.error !== undefined) lines.push(`${provider} error: ${status.error}`);
   return {
     actions: [{
       type: 'menu',
@@ -57,9 +92,11 @@ const tabbed = (models: readonly ModelChoice[], current: string, provider: strin
         title: `Models · now ${current}`,
         highlight: current,
         ...(providers.length < 2 ? {} : { tabs: providers.map((name) => ({ label: name, command: `model ${TAB}${name}`, active: name === provider })) }),
-        lines: [`${here.length} model${here.length === 1 ? '' : 's'} on ${provider} · Enter switches · type to filter`],
-        items: here.map((choice) => item(choice, current, effort)),
+        lines,
+        items,
         empty: NONE,
+        // Keep the TUI polling the active tab while its provider is in flight.
+        ...(status?.state === 'loading' ? { live: { pollMs: 900 } } : {}),
       },
     }],
   };
@@ -112,16 +149,18 @@ const switchTo = async (ctx: CommandContext, choice: ModelChoice, effort: string
   return print(`model: ${label} (${window(choice.contextWindow)})${effortLabel} · ${when === 'now' ? 'switched' : 'switches at the next turn'}`);
 };
 
-const initialList = (models: readonly ModelChoice[], current: string, effort: string | null | undefined): CommandResult => {
-  if (models.length === 0) return print(NONE);
-  const provider = models.find((choice) => choice.name === current)?.provider ?? (providersOf(models)[0] as string);
-  return tabbed(models, current, provider, effort);
+const initialList = (models: readonly ModelChoice[], current: string, effort: string | null | undefined, statuses: readonly ModelProviderStatus[]): CommandResult => {
+  const providers = tabProviders(models, statuses);
+  if (providers.length === 0) return print(NONE);
+  const provider = models.find((choice) => choice.name === current)?.provider ?? (providers[0] as string);
+  return tabbed(models, current, provider, effort, statuses);
 };
 
-const providerTab = (models: readonly ModelChoice[], current: string, effort: string | null | undefined, first: string): CommandResult => {
+const providerTab = (models: readonly ModelChoice[], current: string, effort: string | null | undefined, first: string, statuses: readonly ModelProviderStatus[]): CommandResult => {
   const provider = first.slice(TAB.length);
-  if (!providersOf(models).includes(provider)) return print(`there is no provider named "${provider}"; available: ${providersOf(models).join(', ')}`);
-  return tabbed(models, current, provider, effort);
+  const providers = tabProviders(models, statuses);
+  if (!providers.includes(provider)) return print(`there is no provider named "${provider}"; available: ${providers.join(', ')}`);
+  return tabbed(models, current, provider, effort, statuses);
 };
 
 const findModelChoice = (models: readonly ModelChoice[], query: string): { choice?: ModelChoice; ambiguous?: ModelChoice[] } => {
@@ -156,16 +195,36 @@ export const modelCommand: CommandDefinition = {
   argumentHint: '[name] [effort]',
   selection: 'run',
   async run(ctx) {
-    const models = ctx.session.models();
     const current = ctx.session.model();
     const effort = ctx.session.reasoningEffort();
     const [first, second, extra] = ctx.args.split(/\s+/).filter((word) => word !== '');
+
+    // Non-blocking snapshot: rebuild from whatever background discovery has
+    // stored and make sure a fetch is running; never await every provider here.
+    const snapshot = async (): Promise<{ models: readonly ModelChoice[]; statuses: readonly ModelProviderStatus[] }> => {
+      await ctx.session.syncModels?.();
+      const statuses = await ctx.session.modelProviderStatuses?.() ?? [];
+      return { models: ctx.session.models(), statuses };
+    };
+
     if (first === undefined) {
-      await ctx.session.refreshModels();
-      return initialList(ctx.session.models(), current, effort);
+      const { models, statuses } = await snapshot();
+      return initialList(models, current, effort, statuses);
+    }
+    // Manual reload scoped to one provider/tab (the `r` key runs this too).
+    if (first === 'reload') {
+      const provider = second;
+      if (provider === undefined || extra !== undefined) return print(USAGE);
+      await ctx.session.refreshModelProvider?.(provider);
+      const { models, statuses } = await snapshot();
+      return tabbed(models, current, provider, effort, statuses);
     }
     if (extra !== undefined) return print(USAGE);
-    if (first.startsWith(TAB)) return providerTab(models, current, effort, first);
+    if (first.startsWith(TAB)) {
+      const { models, statuses } = await snapshot();
+      return providerTab(models, current, effort, first, statuses);
+    }
+    const models = ctx.session.models();
     const found = findModelChoice(models, first);
     if (found.ambiguous !== undefined) {
       const choices = found.ambiguous.map(modelChoiceLabel).join(', ');

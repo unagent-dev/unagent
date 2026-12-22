@@ -1,4 +1,4 @@
-import { configObject, definePlugin, modelKeyFor, type DiscoveredModel, type ModelSource } from '@unagent/contracts';
+import { configObject, definePlugin, modelKeyFor, retryWithBackoff, type DiscoveredModel, type ModelProviderReport, type ModelSource } from '@unagent/contracts';
 import { CODEX_DEFAULT_BASE_URL } from './codex-auth.ts';
 import { DEFAULT_CODEX_CLIENT_VERSION, listCodexModels } from './codex-models.ts';
 import { createCodexProxyFetch } from './codex-proxy.ts';
@@ -69,40 +69,60 @@ export const codexModelSource = definePlugin<CodexSourceConfig>({
     };
   },
   apply(ctx, config) {
+    // The Codex-only proxy (env > [codex] proxy_url > global) applies to both
+    // the catalog fetch and the streaming provider above.
     const proxyFetch = createCodexProxyFetch(config.proxyUrl ?? undefined);
+
+    const fetchModels = async (): Promise<DiscoveredModel[]> => {
+      const models = await retryWithBackoff(
+        () => listCodexModels({
+          ...(config.authFile === null ? {} : { authFile: config.authFile }),
+          baseUrl: config.baseUrl,
+          clientVersion: config.clientVersion,
+          fetchImpl: proxyFetch,
+        }),
+        { retries: 3, baseDelayMs: 250, maxDelayMs: 4000 },
+      );
+      return models.map((m) => ({
+        name: modelKeyFor('codex', m.id),
+        provider: 'codex',
+        description: m.displayName ?? m.id,
+        contextWindow: m.contextWindow && m.contextWindow > 0 ? m.contextWindow : 128000,
+        info: {
+          id: m.id,
+          ...(m.displayName === undefined ? {} : { displayName: m.displayName }),
+          ...(m.effortLevels === undefined ? {} : { effortLevels: m.effortLevels }),
+        },
+        plugin: modelCodexSubscription,
+        config: {
+          model: m.id,
+          baseUrl: config.baseUrl,
+          ...(config.authFile === null ? {} : { authFile: config.authFile }),
+        },
+      }));
+    };
+
     const source: ModelSource = {
       async list(): Promise<DiscoveredModel[]> {
         try {
-          const models = await listCodexModels({
-            ...(config.authFile === null ? {} : { authFile: config.authFile }),
-            baseUrl: config.baseUrl,
-            clientVersion: config.clientVersion,
-            fetchImpl: proxyFetch,
-          });
-          return models.map((m) => ({
-            name: modelKeyFor('codex', m.id),
-            provider: 'codex',
-            description: m.displayName ?? m.id,
-            contextWindow: m.contextWindow && m.contextWindow > 0 ? m.contextWindow : 128000,
-            info: {
-              id: m.id,
-              ...(m.displayName === undefined ? {} : { displayName: m.displayName }),
-              ...(m.effortLevels === undefined ? {} : { effortLevels: m.effortLevels }),
-            },
-            plugin: modelCodexSubscription,
-            config: {
-              model: m.id,
-              baseUrl: config.baseUrl,
-              ...(config.authFile === null ? {} : { authFile: config.authFile }),
-            },
-          }));
+          return await fetchModels();
         } catch {
           // Discovery fails soft: an offline/expired subscription must not block startup.
           return [];
+        }
+      },
+      async listReports(): Promise<ModelProviderReport[]> {
+        try {
+          return [{ provider: 'codex', models: await fetchModels() }];
+        } catch (error) {
+          return [{
+            provider: 'codex',
+            models: [],
+            error: error instanceof Error && error.message ? error.message : String(error),
+          }];
         }
       },
     };
     ctx.provide('modelSource', source);
   },
 });
-

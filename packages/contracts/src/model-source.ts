@@ -22,6 +22,24 @@ export interface DiscoveredModel {
 }
 
 /**
+ * One provider's discovery outcome. Sources that serve several endpoints
+ * (e.g. the grouped HTTP source) return one report per provider so `/model` can
+ * show per-provider loading/error and reload a single tab.
+ */
+export interface ModelProviderReport {
+  /** Provider/tab key, matching {@link ModelChoice.provider}. */
+  provider: string;
+  /** Models this provider served (possibly last-good cache on failure). */
+  models: DiscoveredModel[];
+  /** Final failure reason after retries; absent when the live fetch succeeded. */
+  error?: string;
+  /** True when `models` are a stale cache fallback after a failed live fetch. */
+  stale?: boolean;
+  /** Attempts made for the live fetch (including the first). */
+  attempts?: number;
+}
+
+/**
  * A source of models for `/model`: an ordinary architecture plugin, so it runs in
  * the daemon process with network access while the adapter code stays out of the
  * kernel. A source fails soft — an endpoint that is down returns no models and
@@ -29,6 +47,11 @@ export interface DiscoveredModel {
  */
 export interface ModelSource {
   list(): Promise<DiscoveredModel[]>;
+  /**
+   * Optional richer result with per-provider status/error. When absent, the
+   * aggregator wraps `list()` as a single successful report.
+   */
+  listReports?(): Promise<ModelProviderReport[]>;
 }
 
 /** Legacy cap, used only by {@link legacyModelNameFor} when reading old session logs. */

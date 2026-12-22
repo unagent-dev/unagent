@@ -226,6 +226,49 @@ export const discoveryPluginEntries = (dataDir: string, settings: Settings): Plu
   return combineModelSources(entries);
 };
 
+/** Codex source config when the local login/explicit codex setup registers it. */
+const codexDiscoveryEntry = (dataDir: string, settings: Settings): PluginEntry | undefined => {
+  const codexModel = (settings.models ?? []).find((entry) => entry.plugin === modelCodexSubscription.name);
+  const explicitCodexModel = (settings.models ?? []).some(
+    (entry) => entry.plugin === modelCodexSubscription.name && entry.source === undefined,
+  );
+  const explicitCodexProvider = (settings.providers ?? []).some(
+    (entry) => entry.plugin === modelCodexSubscription.name,
+  );
+  let hasCodexLogin = false;
+  if (settings.codexAutoDetect !== false) {
+    const authFile = codexModel ? (codexModel.config as Record<string, unknown>).authFile : undefined;
+    hasCodexLogin = typeof authFile === 'string' ? existsSync(authFile) : existsSync(defaultCodexAuthPath());
+  }
+  if (!explicitCodexModel && !explicitCodexProvider && !hasCodexLogin) return undefined;
+  const cfg = (codexModel?.config ?? {}) as Record<string, unknown>;
+  return {
+    plugin: codexModelSource as unknown as PluginDefinition<unknown>,
+    config: {
+      ...(typeof cfg.authFile === 'string' ? { authFile: cfg.authFile } : {}),
+      ...(typeof cfg.baseUrl === 'string' ? { baseUrl: cfg.baseUrl } : {}),
+    },
+  };
+};
+
+/** Built-in HTTP source entry for one provider. */
+const httpProviderEntry = (dataDir: string, settings: Settings, name: string): PluginEntry | undefined => {
+  const provider = (settings.providers ?? []).find((entry) => entry.name === name);
+  if (provider === undefined || !provider.discover) return undefined;
+  const source = provider.source ?? modelSourceHttp.name;
+  if (source !== modelSourceHttp.name) return undefined;
+  return { plugin: modelSourceHttp, config: { home: dataDir, providers: [modelSourceProvider(provider)] } };
+};
+
+/**
+ * Build the discovery entry for exactly one provider/tab. Used by manual reload so
+ * `r` refetches only the active provider instead of every endpoint. Returns
+ * `undefined` for providers without a built-in per-provider source (callers then
+ * fall back to a full refresh).
+ */
+export const discoveryProviderEntry = (dataDir: string, settings: Settings, name: string): PluginEntry | undefined =>
+  name === 'codex' ? codexDiscoveryEntry(dataDir, settings) : httpProviderEntry(dataDir, settings, name);
+
 /** Map daemon [memory] settings into the memory-local plugin's strict config. */
 export const memoryProfileConfig = (dataDir: string, settings: Settings) => {
   const userMaxChars = Math.max(100, Math.floor(settings.memory.maxSectionChars / 3));

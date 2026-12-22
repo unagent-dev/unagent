@@ -1,8 +1,8 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import {
-  HarnessError, configNumber, configObject, configString, definePlugin, modelKeyFor,
-  type DiscoveredModel, type JsonValue, type ModelInfo, type ModelSource, type PluginDefinition,
+  HarnessError, configNumber, configObject, configString, definePlugin, modelKeyFor, retryWithBackoff,
+  type DiscoveredModel, type JsonValue, type ModelInfo, type ModelProviderReport, type ModelSource, type PluginDefinition,
 } from '@unagent/contracts';
 
 /** One endpoint the operator listed; its key is inherited by every model it serves. */
@@ -113,7 +113,11 @@ const fetchModels = async (provider: HttpProviderConfig, timeoutMs: number): Pro
   const key = provider.apiKey ?? (provider.apiKeyEnv === undefined ? undefined : process.env[provider.apiKeyEnv]);
   if (key !== undefined) headers.authorization = `Bearer ${key}`;
   const response = await fetch(urlFor(provider), { headers, signal: AbortSignal.timeout(timeoutMs) });
-  if (!response.ok) throw new Error(`${provider.name}: GET ${urlFor(provider)} returned ${response.status}`);
+  if (!response.ok) {
+    const error = new Error(`${provider.name}: GET ${urlFor(provider)} returned ${response.status}`) as Error & { status?: number };
+    error.status = response.status;
+    throw error;
+  }
   const body = (await response.json()) as JsonValue;
   const models: Cached['models'] = [];
   for (const raw of listOf(body)) {
@@ -123,15 +127,49 @@ const fetchModels = async (provider: HttpProviderConfig, timeoutMs: number): Pro
   return models;
 };
 
-/** What one endpoint serves now, or what it served the last time it answered. */
-const modelsFor = async (provider: HttpProviderConfig, cache: Record<string, Cached>, timeoutMs: number): Promise<{ models: Cached['models']; fresh: boolean }> => {
+const errorReason = (error: unknown): string => {
+  if (error instanceof Error && error.message.trim() !== '') return error.message;
+  return String(error);
+};
+
+/**
+ * Fetch one provider with exponential-backoff retries (3 retries). The attempt
+ * counter is returned for the UI/telemetry.
+ */
+const fetchWithRetry = async (provider: HttpProviderConfig, timeoutMs: number): Promise<{ models: Cached['models']; attempts: number }> => {
+  let attempts = 0;
+  const models = await retryWithBackoff(
+    () => {
+      attempts += 1;
+      return fetchModels(provider, timeoutMs);
+    },
+    { retries: 3, baseDelayMs: 250, maxDelayMs: 4000 },
+  );
+  return { models, attempts };
+};
+
+/**
+ * One provider's settled report: live models on success; last-good cache plus a
+ * reason (and `stale`) on failure so `/model` can surface the cause.
+ */
+const reportFor = async (
+  home: string,
+  provider: HttpProviderConfig,
+  cache: Record<string, Cached>,
+  timeoutMs: number,
+): Promise<ModelProviderReport> => {
+  const cached = cache[provider.name]?.models ?? [];
   try {
-    const models = await fetchModels(provider, timeoutMs);
+    const { models, attempts } = await fetchWithRetry(provider, timeoutMs);
     cache[provider.name] = { at: Date.now(), models };
-    return { models, fresh: true };
-  } catch {
-    // An endpoint that is down is not an error the user must handle: its cache answers.
-    return { models: cache[provider.name]?.models ?? [], fresh: false };
+    await updateCacheEntry(home, provider.name, { at: Date.now(), models });
+    return { provider: provider.name, models: toDiscovered(provider, models), attempts };
+  } catch (error) {
+    const reason = errorReason(error);
+    if (cached.length > 0) {
+      return { provider: provider.name, models: toDiscovered(provider, cached), error: reason, stale: true };
+    }
+    return { provider: provider.name, models: [], error: reason };
   }
 };
 
@@ -185,6 +223,22 @@ const writeCache = async (home: string, cache: Record<string, Cached>): Promise<
   }
 };
 
+/** Per-file write chain so parallel providers / one-provider entries never lose each other's keys. */
+const cacheChains = new Map<string, Promise<void>>();
+
+/** Read-modify-write one provider's cache entry under a serialized chain. */
+const updateCacheEntry = (home: string, name: string, entry: Cached): Promise<void> => {
+  const file = cacheFile(home);
+  const previous = cacheChains.get(file) ?? Promise.resolve();
+  const next = previous.then(async () => {
+    const current = await readCache(home);
+    current[name] = entry;
+    await writeCache(home, current);
+  }).catch(() => undefined);
+  cacheChains.set(file, next);
+  return next;
+};
+
 /**
  * Models from the endpoints the operator listed: `GET <baseUrl>/models` at
  * startup and whenever bare `/model` refreshes, filtered, cached, and handed to
@@ -214,18 +268,18 @@ export const modelSourceHttp = definePlugin<ModelSourceHttpConfig>({
         throw new HarnessError('config_invalid', `[providers.${provider.name}]: environment variable ${provider.apiKeyEnv} is not set`);
       }
     }
+    const runReports = async (): Promise<ModelProviderReport[]> => {
+      const cache = await readCache(config.home);
+      // All endpoints are fetched concurrently; each report isolates its own failure.
+      return Promise.all(config.providers.map((provider) => reportFor(config.home, provider, cache, config.timeoutMs)));
+    };
     const source: ModelSource = {
       async list(): Promise<DiscoveredModel[]> {
-        const cache = await readCache(config.home);
-        const out: DiscoveredModel[] = [];
-        let changed = false;
-        for (const provider of config.providers) {
-          const served = await modelsFor(provider, cache, config.timeoutMs);
-          changed = changed || served.fresh;
-          out.push(...toDiscovered(provider, served.models));
-        }
-        if (changed) await writeCache(config.home, cache);
-        return out;
+        const reports = await runReports();
+        return reports.flatMap((report) => report.models);
+      },
+      async listReports(): Promise<ModelProviderReport[]> {
+        return runReports();
       },
     };
     ctx.provide('modelSource', source);

@@ -96,7 +96,7 @@ export class Session {
   /** Sticky tool presentation; restored from the latest `presentation/changed`. */
   private presentationValue: 'native' | 'code' | 'auto';
   /** The model this session runs and the switch to another one; see model-switch.ts. */
-  private readonly modelSwitch: ModelSwitcher; /** Session-default output schema, re-supplied by the host on resume. */ private hostOutputSchema?: JsonSchema;
+  readonly modelSwitch: ModelSwitcher; /** Session-default output schema, re-supplied by the host on resume. */ private hostOutputSchema?: JsonSchema;
 
   constructor(init: SessionInit) {
     this.init = init;

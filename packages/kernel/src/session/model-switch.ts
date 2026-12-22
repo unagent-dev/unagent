@@ -1,4 +1,4 @@
-import { HarnessError, legacyModelNameFor, modelNameFor, parseModelKey, type ModelChoice, type ModelDirectory, type OpenedModel, type SessionHostModel, type SessionHostOptions } from '@unagent/contracts';
+import { HarnessError, legacyModelNameFor, modelNameFor, parseModelKey, type ModelChoice, type ModelDirectory, type ModelProviderStatus, type OpenedModel, type SessionHostModel, type SessionHostOptions } from '@unagent/contracts';
 import type { Scope } from '../host/scope.ts';
 import type { EventLog } from '../log/event-log.ts';
 import { latestModel } from './directory.ts';
@@ -56,6 +56,25 @@ export class ModelSwitcher {
   /** Refreshes endpoint discovery before `/model` opens the list. */
   async refresh(): Promise<void> {
     await this.options.directory?.refresh?.();
+  }
+
+  /** Rebuilds choices from the cached background snapshot (no network wait). */
+  async sync(): Promise<void> {
+    await this.options.directory?.sync?.();
+  }
+
+  /** Per-provider discovery status for loading/error rows. */
+  providerStatuses(): readonly ModelProviderStatus[] {
+    return this.options.directory?.providerStatuses?.() ?? [];
+  }
+
+  /** Force-refreshes one provider/tab. */
+  async refreshProvider(name: string): Promise<ModelProviderStatus> {
+    if (this.options.directory?.refreshProvider === undefined) {
+      await this.refresh();
+      return { name, state: 'ready', modelCount: this.list().filter((choice) => choice.provider === name).length };
+    }
+    return this.options.directory.refreshProvider(name);
   }
 
   /** The model this session runs now; after resume, what its log says it last switched to. */
