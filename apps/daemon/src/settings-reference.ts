@@ -91,7 +91,8 @@ export const SETTINGS_REFERENCE_TEMPLATE = `# ==================================
 # plugin = "model-openai-compat"
 # base_url = "https://api.deepseek.com"
 # api_key_env = "DEEPSEEK_API_KEY"
-# # Fetch the model list from GET /models at startup and on /model refresh.
+# # GET /models is fetched in parallel per provider with 3 exponential-backoff retries;
+# # /model opens instantly, polls while loading, shows the error reason, and the r key reloads only the active provider.
 # discover = true  # optional source = "model-source-http" (default) or "model-source-reasoning-efforts"
 # # Only model ids matching these globs are offered (omit to offer all).
 # allow = ["deepseek-chat", "deepseek-reasoner"]
@@ -131,11 +132,10 @@ export const SETTINGS_REFERENCE_TEMPLATE = `# ==================================
 # [codex]
 # auto_detect = false  # proxy_url = "http://127.0.0.1:1086" sets a Codex-only proxy that beats global [network]; bare host:port -> http://, and UNAGENT_CODEX_PROXY overrides it
 
-# One-off overrides without editing this file (override the SELECTED model):
-#   UNAGENT_MODEL_BASE_URL  - override base_url
-#   UNAGENT_MODEL           - override model id
-#   UNAGENT_API_KEY_ENV     - name of env var holding the key (replaces api_key)
-#   UNAGENT_MODEL=gpt-4o UNAGENT_API_KEY_ENV=OPENAI_API_KEY unagent
+# Override the selected model without editing this file: UNAGENT_MODEL_BASE_URL,
+#   UNAGENT_MODEL, UNAGENT_API_KEY_ENV (name of the env var holding the key).
+#   e.g. UNAGENT_MODEL=gpt-4o UNAGENT_API_KEY_ENV=OPENAI_API_KEY unagent
+# /model tuning (optional): UNAGENT_MODEL_RETRIES (0-10, dflt 3), UNAGENT_MODEL_DISCOVERY_TIMEOUT_MS (dflt 5000), UNAGENT_MODEL_POLL_MS (dflt 900)
 
 
 # =============================================================================

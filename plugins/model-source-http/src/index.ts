@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import {
-  HarnessError, configNumber, configObject, configString, definePlugin, modelKeyFor, retryWithBackoff,
+  HarnessError, configNumber, configObject, configString, definePlugin, discoveryTimeoutMs, modelKeyFor, modelRetryCount, retryWithBackoff,
   type DiscoveredModel, type JsonValue, type ModelInfo, type ModelProviderReport, type ModelSource, type PluginDefinition,
 } from '@unagent/contracts';
 
@@ -43,8 +43,6 @@ interface Cached {
   at: number;
   models: Served[];
 }
-
-const TIMEOUT_MS = 5_000;
 
 const glob = (pattern: string): RegExp => new RegExp(`^${pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`, 'i');
 
@@ -143,7 +141,7 @@ const fetchWithRetry = async (provider: HttpProviderConfig, timeoutMs: number): 
       attempts += 1;
       return fetchModels(provider, timeoutMs);
     },
-    { retries: 3, baseDelayMs: 250, maxDelayMs: 4000 },
+    { retries: modelRetryCount(), baseDelayMs: 250, maxDelayMs: 4000 },
   );
   return { models, attempts };
 };
@@ -256,7 +254,7 @@ export const modelSourceHttp = definePlugin<ModelSourceHttpConfig>({
     return {
       home: configString('model-source-http', config, 'home'),
       providers: providers as HttpProviderConfig[],
-      timeoutMs: configNumber('model-source-http', config, 'timeoutMs', TIMEOUT_MS),
+      timeoutMs: configNumber('model-source-http', config, 'timeoutMs', discoveryTimeoutMs()),
     };
   },
   apply(ctx, config) {

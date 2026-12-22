@@ -1,4 +1,4 @@
-import { modelChoiceLabel, modelNameFor, type CommandContext, type CommandDefinition, type CommandResult, type MenuItem, type ModelChoice, type ModelProviderStatus } from '@unagent/contracts';
+import { modelChoiceLabel, modelNameFor, modelPollMs, type CommandContext, type CommandDefinition, type CommandResult, type MenuItem, type ModelChoice, type ModelProviderStatus } from '@unagent/contracts';
 
 const DEFAULT_EFFORT = '--default';
 const USAGE = `usage: /model [<name> [<effort>]]`;
@@ -96,7 +96,7 @@ const tabbed = (
         items,
         empty: NONE,
         // Keep the TUI polling the active tab while its provider is in flight.
-        ...(status?.state === 'loading' ? { live: { pollMs: 900 } } : {}),
+        ...(status?.state === 'loading' ? { live: { pollMs: modelPollMs() } } : {}),
       },
     }],
   };

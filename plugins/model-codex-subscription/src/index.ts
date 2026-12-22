@@ -1,4 +1,4 @@
-import { configObject, definePlugin, modelKeyFor, retryWithBackoff, type DiscoveredModel, type ModelProviderReport, type ModelSource } from '@unagent/contracts';
+import { configObject, definePlugin, modelKeyFor, modelRetryCount, retryWithBackoff, type DiscoveredModel, type ModelProviderReport, type ModelSource } from '@unagent/contracts';
 import { CODEX_DEFAULT_BASE_URL } from './codex-auth.ts';
 import { DEFAULT_CODEX_CLIENT_VERSION, listCodexModels } from './codex-models.ts';
 import { createCodexProxyFetch } from './codex-proxy.ts';
@@ -81,7 +81,7 @@ export const codexModelSource = definePlugin<CodexSourceConfig>({
           clientVersion: config.clientVersion,
           fetchImpl: proxyFetch,
         }),
-        { retries: 3, baseDelayMs: 250, maxDelayMs: 4000 },
+        { retries: modelRetryCount(), baseDelayMs: 250, maxDelayMs: 4000 },
       );
       return models.map((m) => ({
         name: modelKeyFor('codex', m.id),
