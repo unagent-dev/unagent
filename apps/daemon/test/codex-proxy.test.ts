@@ -1,8 +1,9 @@
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
-import { defaultProfile, discoveryPluginEntries } from '../src/profile.ts';
+import { Scope, loadPlugins } from '@unagent/kernel';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { defaultProfile, discoveryPluginEntries, discoveryProviderEntry } from '../src/profile.ts';
 import { parseSettings } from '../src/settings.ts';
 
 const dirs: string[] = [];
@@ -59,6 +60,36 @@ name = "codex"
     const source = discoveryPluginEntries('/data', parsed)
       .find((entry) => entry.plugin.name === 'model-codex-source');
     expect(source?.config).toMatchObject({ proxyUrl: 'http://127.0.0.1:1086/' });
+  });
+
+  it('keeps the proxy on discovered models that /model can reopen', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'codex-proxy-discovery-')); dirs.push(dir);
+    await writeFile(join(dir, 'auth.json'), JSON.stringify({
+      tokens: { access_token: 'access', refresh_token: 'refresh', account_id: 'acct' },
+    }));
+    process.env.CODEX_HOME = dir;
+    const parsed = parseSettings(join(dir, 'settings.toml'), `[codex]
+proxy_url = "http://proxy.example:8118"
+` + BASE, process.env);
+
+    const entry = discoveryProviderEntry('/data', parsed, 'codex');
+    expect(entry?.config).toMatchObject({ proxyUrl: 'http://proxy.example:8118/' });
+
+    const entries = discoveryPluginEntries('/data', parsed);
+    const scope = new Scope('codex-proxy-discovery');
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({
+      models: [{ slug: 'gpt-6.3-astra', display_name: 'GPT-6.3-Astra' }],
+    }));
+    try {
+      await loadPlugins(scope, entries);
+      const source = scope.get('modelSource') as { list: () => Promise<Array<{ name: string; config?: { proxyUrl?: string } }>> };
+      const models = await source.list();
+      const codexModel = models.find((model) => model.name === 'codex/gpt-6.3-astra');
+      expect(codexModel?.config).toMatchObject({ proxyUrl: 'http://proxy.example:8118/' });
+    } finally {
+      fetchMock.mockRestore();
+      await scope.dispose();
+    }
   });
 
   it('coexists with auto_detect=false and still exposes the proxy', () => {

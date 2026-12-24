@@ -98,6 +98,9 @@ export const codexModelSource = definePlugin<CodexSourceConfig>({
           model: m.id,
           baseUrl: config.baseUrl,
           ...(config.authFile === null ? {} : { authFile: config.authFile }),
+          // The selected model is reopened from this config; without the proxy
+          // it would bypass [codex].proxy_url and fail on restricted networks.
+          ...(config.proxyUrl === null ? {} : { proxyUrl: config.proxyUrl }),
         },
       }));
     };

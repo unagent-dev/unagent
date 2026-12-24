@@ -177,6 +177,13 @@ const discoverySourceEntries = (dataDir: string, providers: readonly ProviderEnt
   return entries;
 };
 
+const codexProxyConfig = (settings: Settings, cfg: Record<string, unknown>): { proxyUrl?: string } => {
+  const proxyUrl = typeof settings.codexProxyUrl === 'string'
+    ? settings.codexProxyUrl
+    : typeof cfg.proxyUrl === 'string' ? cfg.proxyUrl : undefined;
+  return proxyUrl === undefined ? {} : { proxyUrl };
+};
+
 export const discoveryPluginEntries = (dataDir: string, settings: Settings): PluginEntry[] => {
   // Selecting Codex must not remove the HTTP sources that let the user switch back.
   // Codex itself has its own /codex/models source below, not a generic GET /models.
@@ -218,8 +225,7 @@ export const discoveryPluginEntries = (dataDir: string, settings: Settings): Plu
       config: {
         ...(typeof cfg.authFile === 'string' ? { authFile: cfg.authFile } : {}),
         ...(typeof cfg.baseUrl === 'string' ? { baseUrl: cfg.baseUrl } : {}),
-        // Undefined when no Codex proxy is set; the plugin treats it as absent.
-        proxyUrl: settings.codexProxyUrl,
+        ...codexProxyConfig(settings, cfg),
       },
     });
   }
@@ -247,6 +253,7 @@ const codexDiscoveryEntry = (dataDir: string, settings: Settings): PluginEntry |
     config: {
       ...(typeof cfg.authFile === 'string' ? { authFile: cfg.authFile } : {}),
       ...(typeof cfg.baseUrl === 'string' ? { baseUrl: cfg.baseUrl } : {}),
+      ...codexProxyConfig(settings, cfg),
     },
   };
 };
