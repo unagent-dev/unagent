@@ -137,7 +137,9 @@ Then build the platform-independent JS bundles and pack:
 
 This writes packages/cli/unagent-cli-<version>.tgz containing `dist/` and every
 `vendor/<platform>-<arch>/` binary currently present. The launcher selects the
-matching directory at runtime.
+matching directory at runtime. External JS dependencies and platform-specific
+Sharp binaries are installed by npm, not embedded in the tarball. Release CI
+installs the tarball and checks a PNG/WebP round-trip on each target before publish.
 
 Inspect the tarball before publishing and confirm the expected platforms:
 

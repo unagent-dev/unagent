@@ -17,9 +17,10 @@ const userContent = (content: string | readonly UserContentBlock[]): unknown[] =
   });
 };
 
-const toolOutput = (content: string | readonly ToolContentBlock[]): string => {
+const toolOutput = (content: string | readonly ToolContentBlock[]): string | unknown[] => {
   if (typeof content === 'string') return content;
-  return content.map((block) => (block.type === 'text' ? block.text : `[image ${block.mediaType}]`)).join('\n');
+  if (content.every((block) => block.type === 'text')) return content.map((block) => block.text).join('\n');
+  return userContent(content);
 };
 
 interface AssistantConversionOptions {

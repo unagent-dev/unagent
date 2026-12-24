@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
@@ -26,10 +26,14 @@ const fetchToFile = async (url: string, target: string): Promise<void> => {
   writeFileSync(target, buffer, { mode: 0o600 });
 };
 
-const extractTarball = (archive: string, destination: string): void => {
-  mkdirSync(destination, { recursive: true });
-  const result = spawnSync('tar', ['-xzf', archive, '-C', destination, '--strip-components=1'], { stdio: 'inherit' });
-  if (result.status !== 0) throw new Error(`tar extraction failed: ${result.error?.message ?? result.status}`);
+// Keep npm's normal proxy/registry/cache configuration. Do not run the CLI's
+// npm-channel postinstall in a standalone installation.
+const installArchive = (cwd: string): void => {
+  const result = spawnSync('npm', [
+    'install', '--prefix', '.', '--global=false', '--omit=dev', '--include=optional',
+    '--ignore-scripts', '--no-save', '--no-package-lock', '--no-audit', '--no-fund', './release.tgz',
+  ], { cwd, stdio: 'inherit', shell: process.platform === 'win32' });
+  if (result.status !== 0) throw new Error(`npm install failed: ${result.error?.message ?? result.status}`);
 };
 
 const writeShim = (path: string, current: string): void => {
@@ -43,26 +47,35 @@ const writeShim = (path: string, current: string): void => {
 };
 
 export const installFromGitHub = async (version: string, home: string): Promise<StandaloneInstallResult> => {
+  if (!/^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/.test(version)) throw new Error(`Invalid release version: ${version}`);
   const versionDir = join(versionsRoot(home), version);
-  const staging = `${versionDir}.staging-${process.pid}`;
-  const archive = join(versionsRoot(home), `unagent-cli-${version}.tgz`);
-  rmSync(staging, { recursive: true, force: true });
-  mkdirSync(versionsRoot(home), { recursive: true });
-  await fetchToFile(githubTarballUrl(version), archive);
-  mkdirSync(staging, { recursive: true });
-  extractTarball(archive, staging);
-  const entry = join(staging, 'dist', 'daemon.mjs');
-  if (!existsSync(entry)) throw new Error(`GitHub tarball missing dist/daemon.mjs: ${entry}`);
-  rmSync(versionDir, { recursive: true, force: true });
-  renameSync(staging, versionDir);
+  mkdirSync(versionDir, { recursive: true });
+  const prefix = mkdtempSync(join(versionDir, 'install-'));
+  const root = join(prefix, 'node_modules', '@unagent', 'cli');
   const current = currentLink(home);
-  const tempCurrent = `${current}.tmp-${process.pid}`;
-  rmSync(tempCurrent, { recursive: true, force: true });
-  try { rmSync(current, { force: true }); } catch { /* symlink may not exist */ }
-  renameSync(versionDir, current);
+  const next = join(prefix, 'current.tmp');
+  const previous = join(prefix, 'previous');
+  try {
+    await fetchToFile(githubTarballUrl(version), join(prefix, 'release.tgz'));
+    installArchive(prefix);
+    if (!existsSync(join(root, 'dist', 'daemon.mjs'))) throw new Error('GitHub tarball missing dist/daemon.mjs');
+    symlinkSync(root, next, process.platform === 'win32' ? 'junction' : 'dir');
+    // Older installers created a real, non-empty current directory. Keep it
+    // (or the prior link) and restore it if activation fails.
+    const hadCurrent = existsSync(current);
+    if (hadCurrent) renameSync(current, previous);
+    try { renameSync(next, current); } catch (error) {
+      if (hadCurrent) renameSync(previous, current);
+      throw error;
+    }
+  } catch (error) {
+    // Never delete the old installation if restoring it failed.
+    if (!existsSync(previous)) rmSync(prefix, { recursive: true, force: true });
+    throw error;
+  }
   const binPath = shimPath(home);
   writeShim(binPath, current);
-  return { version, root: versionDir, entry: join(current, 'dist', 'daemon.mjs'), binPath };
+  return { version, root, entry: join(current, 'dist', 'daemon.mjs'), binPath };
 };
 
 export const latestGitHubVersion = async (): Promise<string> => {

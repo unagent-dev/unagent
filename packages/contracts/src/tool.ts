@@ -44,6 +44,8 @@ export interface FsCapability {
   readText(path: string): Promise<string>;
   /** Reads raw bytes (e.g. an image). Optional so minimal workspaces need not provide binary reads. */
   readBytes?(path: string): Promise<Uint8Array>;
+  /** File size and up to `length` initial bytes, through the same read boundary and without a full read. */
+  readFileHead?(path: string, length: number): Promise<{ size: number; bytes: Uint8Array }>;
   writeText(path: string, text: string): Promise<void>;
   /** Lists files (relative to the workspace root) whose path matches a glob pattern. */
   glob(pattern: string): Promise<string[]>;

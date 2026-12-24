@@ -208,7 +208,7 @@ pub fn ensure_daemon(socket_path: &str) -> Result<(), String> {
     }
     let mut child = cmd.spawn().map_err(|e| {
         format!(
-            "failed to start daemon via node (is Node installed? the source checkout needs Node >=22.18; the packaged CLI supports Node >=20): {e}"
+            "failed to start daemon via node (is Node installed? the source checkout needs Node >=22.18; the packaged CLI supports Node >=20.3.0): {e}"
         )
     })?;
 

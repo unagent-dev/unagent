@@ -15,8 +15,8 @@ npm install -g @unagent/cli
 unagent
 ```
 
-Requirements: Node.js >= 20 (Node 20 LTS or newer; the daemon is bundled and
-must run on Node 20). By default the TUI ensures the **shared background
+Requirements: Node.js >= 20.3.0. Keep optional dependencies enabled: Sharp
+uses platform-specific native packages for image decoding and encoding. By default the TUI ensures the **shared background
 daemon** is running (starting the bundled daemon detached on first run or
 after `unagent daemon stop`) and connects to its socket; it needs the runtime
 third-party dependencies installed by npm. Pass `--no-daemon` for an
@@ -105,7 +105,9 @@ unagent update --source github
 The package postinstall records the installer in `dist/install.json`; the first
 update copies that fact to `~/.unAgent/install.json`. Existing installs without
 the marker still use runtime channel detection, and standalone layouts are
-recognized under `~/.unAgent/standalone/current`.
+recognized under `~/.unAgent/standalone/current`. GitHub updates require npm on
+PATH to install runtime dependencies into a private prefix; they do not use
+the global npm prefix or run npm lifecycle hooks.
 
 ### cwd precedence
 

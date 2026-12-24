@@ -27,7 +27,7 @@ describe('deriveMessages tool images', () => {
       toolResultEvent({
         status: 'ok',
         output: 'Read image "x.png" (image/png, 1234 bytes); image attached.',
-        images: [imageRef()],
+        images: [imageRef({ original: imageRef({ locator: 'blob:archival-only', mediaType: 'image/jpeg' }) })],
       }),
     ]);
     expect(messages).toEqual([

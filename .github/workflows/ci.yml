@@ -85,7 +85,7 @@ jobs:
       matrix:
         # The packaged CLI must keep running on the declared runtime floor;
         # source development/tests still require Node 22.18+.
-        node: [20, 22]
+        node: ['20.3.0', '22']
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -100,10 +100,17 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Build JS bundles (Node 22 toolchain)
         run: pnpm --filter @unagent/cli build
+      - name: Pack built CLI
+        working-directory: packages/cli
+        run: npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP"
       - name: Switch to runtime Node ${{ matrix.node }}
         uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
+      - name: Install tarball and exercise native codecs
+        run: |
+          npm install --prefix "$RUNNER_TEMP/cli" --include=optional --no-audit --no-fund "$RUNNER_TEMP"/unagent-cli-*.tgz
+          node .github/scripts/smoke-cli-codec.mjs "$RUNNER_TEMP/cli/node_modules/@unagent/cli"
       - name: Start bundled daemon and wait for the socket
         shell: bash
         run: |
@@ -111,7 +118,7 @@ jobs:
           echo "runtime node: $(node -v)"
           socket="$RUNNER_TEMP/unagent-smoke.sock"
           data="$RUNNER_TEMP/unagent-smoke-data"
-          node packages/cli/dist/daemon.mjs --socket "$socket" --data-dir "$data" >"$RUNNER_TEMP/daemon.log" 2>&1 &
+          node "$RUNNER_TEMP/cli/node_modules/@unagent/cli/dist/daemon.mjs" --socket "$socket" --data-dir "$data" >"$RUNNER_TEMP/daemon.log" 2>&1 &
           pid=$!
           for _ in $(seq 1 30); do
             if [ -S "$socket" ]; then

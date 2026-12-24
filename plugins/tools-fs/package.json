@@ -7,7 +7,8 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@unagent/contracts": "workspace:*"
+    "@unagent/contracts": "workspace:*",
+    "sharp": "0.34.5"
   },
   "devDependencies": {
     "@unagent/kernel": "workspace:*",

@@ -79,12 +79,17 @@ export const assistantNarration = (message: Pick<AssistantMessage, 'text' | 'rea
  * event; the bytes live in the session blob store and are inlined as base64
  * only on the provider request.
  */
-export interface ToolImageRef {
+interface StoredToolImage {
   kind: 'image';
   mediaType: ImageMediaType;
   locator: string;
   sha256: string;
   size: number;
+}
+
+/** Only the display ref is projected into model history; an original is archival metadata. */
+export interface ToolImageRef extends StoredToolImage {
+  original?: StoredToolImage;
 }
 
 /**
