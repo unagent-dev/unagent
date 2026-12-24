@@ -38,11 +38,12 @@ For a small, single-area change, a targeted test plus `pnpm typecheck` and
   `pnpm lint`, then `pnpm test` (`vitest run`, end-to-end tests included).
 - `rust-tests` on `ubuntu-latest`: `cargo test --manifest-path
   apps/tui-rs/Cargo.toml`.
-- `cli-runtime-smoke` on `ubuntu-latest` with a Node 20/22 runtime matrix:
+- `cli-runtime-smoke` on `ubuntu-latest` with a Node 20.3.0/22 runtime matrix:
   builds the `@unagent/cli` JS bundles with the Node 22 toolchain (the TS
-  build scripts need 22.18), then starts `dist/daemon.mjs` under each matrix
+  build scripts need 22.18), packs and installs the tarball, round-trips pixels through PNG and lossless WebP,
+  then starts the installed `dist/daemon.mjs` under each matrix
   Node until the socket appears. This guards the packaged runtime floor
-  (Node 20); the `node-checks` job stays on Node 22 for typecheck/lint/test.
+  (Node 20.3.0); the `node-checks` job stays on Node 22 for typecheck/lint/test.
 
 It intentionally does not run `check:deps` or `check:docs`; run
 `pnpm check` locally for the full gate. Release packaging and npm publish are

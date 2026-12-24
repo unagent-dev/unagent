@@ -1,14 +1,16 @@
 import { extname } from 'node:path';
-
 import {
   imageMediaTypeFromExtension,
-  MAX_IMAGE_BYTES,
   sniffImageMediaType,
   type ExecContext,
   type JsonValue,
   type ToolDefinition,
   type ToolResult,
 } from '@unagent/contracts';
+import { prepareReadImage } from './read-image.ts';
+
+// Local file input, not the RPC attachment upload or a model provider limit.
+const MAX_LOCAL_IMAGE_BYTES = 128 * 1024 * 1024;
 
 const ok = (output: JsonValue): ToolResult => ({ status: 'ok', output });
 const failed = (message: string): ToolResult => ({ status: 'error', code: 'failed', message });
@@ -27,7 +29,7 @@ const guarded = (run: ToolDefinition['execute']): ToolDefinition['execute'] => a
 export const readFileTool: ToolDefinition = {
   name: 'read_file',
   description: [
-    'Read a UTF-8 text file, or an image (PNG/JPEG/WebP/GIF) which is returned to you as a visual image block.',
+    'Read a UTF-8 text file, or a local image up to 128 MiB (PNG/JPEG/WebP/GIF) which is returned to you as a visual image block.',
     'Optional 1-based start line and line count apply only to text files.',
   ].join(' '),
   input: {
@@ -39,33 +41,16 @@ export const readFileTool: ToolDefinition = {
   annotations: { readOnly: true },
   execute: guarded(async (input, ctx) => {
     const path = field<string>(input, 'path');
-    // The extension is only a routing hint; bytes are sniffed to verify the real type.
-    if (imageMediaTypeFromExtension(path) !== null) return readImageFile(path, ctx);
-    // Hosts such as Feishu may cache images as generic `.bin`/extensionless
-    // files (e.g. image-<hash>-image.bin). Probe those by magic bytes when the
-    // workspace supports binary reads, falling back to UTF-8 text.
-    if (ctx.fs.readBytes !== undefined && shouldProbeUnknownImage(path)) {
-      return readProbedFile(path, ctx, input);
+    const extension = extname(path).toLowerCase();
+    if (extension === '.bin' || extension === '.dat') {
+      return failed(`read_file: cannot read binary ${extension} files. For an image, use a copy with its image extension.`);
+    }
+    const imageExtension = imageMediaTypeFromExtension(path) !== null;
+    if (imageExtension || (ctx.fs.readBytes !== undefined && extension === '')) {
+      return readBinaryCandidate(path, ctx, input, imageExtension);
     }
     return readTextFile(path, ctx, input);
   }),
-};
-
-/** Generic/binary extensions and extensionless files that may actually be images. */
-const PROBE_IMAGE_EXTENSIONS = new Set([
-  'bin',
-  'dat',
-  'blob',
-  'img',
-  'image',
-  'tmp',
-  'cache',
-  'attachment',
-]);
-
-const shouldProbeUnknownImage = (path: string): boolean => {
-  const extension = extname(path).slice(1).toLowerCase();
-  return extension === '' || PROBE_IMAGE_EXTENSIONS.has(extension);
 };
 
 const applyTextRange = (text: string, input: JsonValue): ToolResult => {
@@ -81,15 +66,8 @@ const readTextFile = async (path: string, ctx: ExecContext, input: JsonValue): P
   return applyTextRange(text, input);
 };
 
-/** Read an unknown-extension file: attach as an image when magic bytes match, else text. */
-const readProbedFile = async (path: string, ctx: ExecContext, input: JsonValue): Promise<ToolResult> => {
-  const resolveRead = ctx.fs.resolveRead ?? ctx.fs.resolve;
-  const target = await resolveRead(path);
-  const bytes = await ctx.fs.readBytes!(target);
-  const mediaType = sniffImageMediaType(bytes);
-  if (mediaType !== null) return attachImage(path, ctx, bytes, mediaType);
-  return applyTextRange(new TextDecoder('utf-8', { fatal: false }).decode(bytes), input);
-};
+const oversizedImage = (path: string, size: number): ToolResult =>
+  failed(`read_file: image "${path}" is ${size} bytes; the local image limit is 128 MiB (${MAX_LOCAL_IMAGE_BYTES} bytes). Resize or export a smaller copy and read that file.`);
 
 /** Validate size/storage and attach an already-sniffed image as a locator ref. */
 const attachImage = async (
@@ -98,35 +76,40 @@ const attachImage = async (
   bytes: Uint8Array,
   mediaType: NonNullable<ReturnType<typeof sniffImageMediaType>>,
 ): Promise<ToolResult> => {
-  if (bytes.length > MAX_IMAGE_BYTES) {
-    return failed(`read_file: image "${path}" is ${bytes.length} bytes, exceeding the ${MAX_IMAGE_BYTES} byte limit`);
-  }
+  if (bytes.length > MAX_LOCAL_IMAGE_BYTES) return oversizedImage(path, bytes.length);
   if (ctx.storeImage === undefined) {
     return failed(`read_file: cannot attach image "${path}": image storage is not available in this session`);
   }
-  const image = await ctx.storeImage({ mediaType, bytes });
+  const display = await prepareReadImage(bytes, mediaType);
+  const ref = await ctx.storeImage({ bytes: display.bytes, mediaType: display.mediaType });
+  // Preserve full resolution for later use, without sending a second image.
+  const image = display.bytes === bytes ? ref : { ...ref, original: await ctx.storeImage({ mediaType, bytes }) };
+  const attachment = display.bytes === bytes ? 'image attached' : `display copy attached (${display.mediaType}, ${display.bytes.length} bytes)`;
   return {
     status: 'ok',
-    output: `Read image "${path}" (${mediaType}, ${bytes.length} bytes); image attached.`,
+    output: `Read image "${path}" (${mediaType}, ${bytes.length} bytes); ${attachment}.${display.note}`,
     images: [image],
   };
 };
 
-/** Reads and validates an image whose extension already routes to the image path. */
-const readImageFile = async (path: string, ctx: ExecContext): Promise<ToolResult> => {
+// Extensionless files may be images or plain text: inspect before a full read.
+const readBinaryCandidate = async (path: string, ctx: ExecContext, input: JsonValue, imageExtension: boolean): Promise<ToolResult> => {
   if (ctx.fs.readBytes === undefined) {
     return failed(`read_file cannot read image "${path}": this workspace does not support binary file reads`);
   }
-  // Resolve through the read boundary (workspace + host-granted read roots)
-  // before touching bytes; fall back to the root-only resolver on old fakes.
-  const resolveRead = ctx.fs.resolveRead ?? ctx.fs.resolve;
-  const target = await resolveRead(path);
+  const target = await (ctx.fs.resolveRead ?? ctx.fs.resolve)(path);
+  // Twelve bytes cover every supported signature, including RIFF....WEBP.
+  const head = await ctx.fs.readFileHead?.(target, imageExtension ? 0 : 12);
+  if (head && head.size > MAX_LOCAL_IMAGE_BYTES && (imageExtension || sniffImageMediaType(head.bytes) !== null)) {
+    return oversizedImage(path, head.size);
+  }
   const bytes = await ctx.fs.readBytes(target);
   const mediaType = sniffImageMediaType(bytes);
-  if (mediaType === null) {
+  if (mediaType !== null) return attachImage(path, ctx, bytes, mediaType);
+  if (imageExtension) {
     return failed(`read_file: "${path}" has an image extension but its bytes are not a supported image (PNG/JPEG/WebP/GIF)`);
   }
-  return attachImage(path, ctx, bytes, mediaType);
+  return applyTextRange(new TextDecoder('utf-8', { fatal: false }).decode(bytes), input);
 };
 
 export const writeFileTool: ToolDefinition = {

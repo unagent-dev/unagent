@@ -96,6 +96,38 @@ describe('codex messages', () => {
   });
 });
 
+describe('function_call_output request body', () => {
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGPQTLzcAAAD8gHeVOvN9gAAAABJRU5ErkJggg=='; // decodable 1x1 RGBA PNG
+  const callId = asCallId('call_1');
+  const image = { type: 'image', mediaType: 'image/png', locator: 'blob:test', sha256: 'test' } as const;
+  const text = { type: 'text', text: 'caption' } as const;
+  const input = (messages: ModelRequest['messages']) => buildCodexBody({ system: '', messages, tools: [] }, { model: 'test' }).input;
+
+  it('preserves string outputs and sends ordered parts for tool results with images', () => {
+    const item = { role: 'tool', callId } as const;
+    const output = { type: 'function_call_output', call_id: callId };
+    expect(input([
+      { ...item, content: 'ok' },
+      { ...item, content: [text, text] },
+      { ...item, content: [text, { ...image, data: png }, text] },
+    ])).toEqual([
+      { ...output, output: 'ok' },
+      { ...output, output: 'caption\ncaption' },
+      { ...output, output: [
+        { type: 'input_text', text: 'caption' },
+        { type: 'input_image', image_url: `data:image/png;base64,${png}` },
+        { type: 'input_text', text: 'caption' },
+      ] },
+    ]);
+  });
+
+  it('rejects unresolved tool images', () => {
+    for (const block of [image, { ...image, data: '' }]) {
+      expect(() => input([{ role: 'tool', callId, content: [block] }])).toThrow(/no resolved base64 data/);
+    }
+  });
+});
+
 describe('codex sse mapping', () => {
   it('aggregates text and a function call, then closes with tool_use + usage', () => {
     const state = createCodexStreamState();

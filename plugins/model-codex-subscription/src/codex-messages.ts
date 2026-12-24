@@ -1,4 +1,4 @@
-import type { ChatMessage, ModelRequest, ToolSpec } from '@unagent/contracts';
+import type { ChatMessage, ModelRequest, ToolContentBlock, ToolSpec } from '@unagent/contracts';
 
 export interface CodexBuildOptions {
   model: string;
@@ -10,9 +10,16 @@ interface ResponsesInputItem {
   [key: string]: unknown;
 }
 
-const contentToText = (content: string | readonly { type: string; text?: string }[]): string => {
+const toolOutput = (content: string | readonly ToolContentBlock[]): string | unknown[] => {
   if (typeof content === 'string') return content;
-  return content.map((block) => (block.type === 'text' && typeof block.text === 'string' ? block.text : '')).join('\n');
+  if (content.every((block) => block.type === 'text')) return content.map((block) => block.text).join('\n');
+  return content.map((block) => {
+    if (block.type === 'text') return { type: 'input_text', text: block.text };
+    if (typeof block.data !== 'string' || block.data === '') {
+      throw new Error('model-codex-subscription: image block has no resolved base64 data');
+    }
+    return { type: 'input_image', image_url: `data:${block.mediaType};base64,${block.data}` };
+  });
 };
 
 const userContent = (content: string | readonly unknown[]): unknown[] => {
@@ -32,7 +39,7 @@ const convertMessage = (message: ChatMessage): ResponsesInputItem[] => {
     return [{ type: 'message', role: 'user', content: userContent(message.content) }];
   }
   if (message.role === 'tool') {
-    return [{ type: 'function_call_output', call_id: message.callId, output: contentToText(message.content) }];
+    return [{ type: 'function_call_output', call_id: message.callId, output: toolOutput(message.content) }];
   }
   const items: ResponsesInputItem[] = [];
   if (message.content.trim() !== '') {

@@ -1,4 +1,4 @@
-import { lstat, mkdir, readdir, readFile, realpath, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import { HarnessError, type DirEntry, type FsCapability, type FsGrepMatch, type FsGrepOptions, type WorkspaceProvider } from '@unagent/contracts';
 import { findGitWorkTreeRoot, gitIgnoreFor, listIgnored, listTrackedFiles } from './git-ignore.ts';
@@ -316,6 +316,17 @@ const localFs = (root: string, readRoots: readonly string[] = [], options: { con
     resolveRead: resolveReadRoots,
     async readText(path) {
       return readFile(await resolveReadRoots(path), 'utf8');
+    },
+    async readFileHead(path, length) {
+      const file = await open(await resolveReadRoots(path), 'r');
+      try {
+        const { size } = await file.stat();
+        const bytes = Buffer.alloc(Math.min(length, size));
+        const count = bytes.length === 0 ? 0 : (await file.read(bytes, 0, bytes.length, 0)).bytesRead;
+        return { size, bytes: bytes.subarray(0, count) };
+      } finally {
+        await file.close();
+      }
     },
     async readBytes(path) {
       // Read-aware resolve so images in attachment cache roots are accessible;
