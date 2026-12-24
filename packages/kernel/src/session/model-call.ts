@@ -184,8 +184,7 @@ type Streamed =
   | { kind: 'failed'; error: string; text: string; cause: unknown };
 
 const stream = async (env: ModelCallEnv, request: ModelRequest, step: number, signal: AbortSignal): Promise<Streamed> => {
-  let text = '';
-  let reasoning = '';
+  let text = ''; let reasoning = '';
   const toolCalls: ToolCall[] = [];
   let usage: TokenUsage | undefined;
   let raw: ProviderBlocks | undefined;

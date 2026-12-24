@@ -7,7 +7,7 @@ import { defaultProfile, discoveryPluginEntries, discoveryProviderEntry } from '
 import { parseSettings } from '../src/settings.ts';
 
 vi.mock('undici', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('undici')>();
+  const actual = (await importOriginal()) as Record<string, unknown>;
   return {
     ...actual,
     fetch: vi.fn(async () => Response.json({
