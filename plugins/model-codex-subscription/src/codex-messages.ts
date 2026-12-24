@@ -58,12 +58,17 @@ const convertTools = (tools: readonly ToolSpec[]): unknown[] =>
 /** Build the Codex Responses request body (streaming + stateless store). */
 export const buildCodexBody = (request: ModelRequest, options: CodexBuildOptions): Record<string, unknown> => {
   const input: ResponsesInputItem[] = request.messages.flatMap(convertMessage);
+  const cacheKey = request.sessionId?.trim();
   const body: Record<string, unknown> = {
     model: options.model,
     stream: true,
     store: false,
     input,
   };
+  // Codex's ChatGPT backend derives cache affinity from this key and the
+  // session-id header. Keep it stable for every request in an unAgent session;
+  // store=false still allows provider-side prefix caching.
+  if (cacheKey !== undefined && cacheKey !== '') body.prompt_cache_key = cacheKey;
   if (request.system.trim() !== '') body.instructions = request.system;
   if (request.tools.length > 0) {
     body.tools = convertTools(request.tools);

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { asCallId, type ChatMessage } from '@unagent/contracts';
-import { buildSummaryRequest } from '../src/summary.ts';
+import { asCallId, ModelRequestError, type ChatMessage } from '@unagent/contracts';
+import { fail, FakeModel, say } from '@unagent/testkit';
+import { buildSummaryRequest, collectSummary } from '../src/summary.ts';
 import { capToolMessages } from '../src/project.ts';
 
 const toolImageMessage = (): ChatMessage => ({
@@ -46,5 +47,13 @@ describe('capToolMessages with block content', () => {
       locator: 'blob:abc',
       sha256: 'def',
     });
+  });
+});
+
+describe('collectSummary', () => {
+  it('starts over after a passing model failure', async () => {
+    const overloaded = new ModelRequestError('overloaded', { status: 503, transient: true, retryAfterMs: 0 });
+    const model = new FakeModel([fail(overloaded, [{ type: 'text.delta', text: 'half a ' }]), say('the summary')]);
+    expect(await collectSummary(model, buildSummaryRequest([]), new AbortController().signal)).toBe('the summary');
   });
 });

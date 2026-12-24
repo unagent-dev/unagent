@@ -74,6 +74,19 @@ name = "codex"
 Refreshed tokens are atomically written back to `auth.json` so the Codex CLI and
 unAgent stay in sync; write-back failures are ignored (the in-memory token still works).
 
+## Prompt cache
+
+Each unAgent session uses its stable session id as the Codex `prompt_cache_key`
+and sends the same value in `session-id` and `thread-id` headers. This matches the
+official Codex CLI's session-derived cache affinity and survives resume. The
+request remains stateless (`store: false`); that does not disable provider-side
+prefix caching.
+
+A response that explicitly reports `input_tokens_details.cached_tokens: 0` is a
+real zero-hit request and is included in the TUI cache-rate denominator. If the
+backend omits cache details entirely, unAgent keeps showing `cache n/a` rather
+than reporting a misleading `0%`.
+
 ## Notes
 
 This is a non-official integration against the Codex subscription backend, the

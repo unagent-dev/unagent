@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { HarnessError } from '@unagent/contracts';
 import { CODEX_DEFAULT_BASE_URL, DEFAULT_CODEX_MODEL, defaultCodexAuthPath } from '@unagent/plugin-model-codex-subscription';
+import { normalizeProxyUrl } from './network-proxy.ts';
 import type { ProviderEntry } from './provider-settings.ts';
 
 export const CODEX_PROVIDER_NAME = 'codex';
@@ -24,23 +25,40 @@ const failCodex = (file: string, message: string): never => {
   throw new HarnessError('config_invalid', `${file}: ${message}`);
 };
 
-/**
- * Parses `[codex]`. Only `auto_detect` is accepted, and it must be a boolean:
- * a typo in the key (e.g. `auto_detecte = false`) or value is rejected instead
- * of being silently ignored, so an operator can never believe detection is off
- * while it stays on. Absent `[codex]` means detection is enabled.
- */
-const readCodexAutoDetect = (file: string, raw: unknown): boolean => {
-  if (raw === undefined) return true;
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) failCodex(file, '[codex] must be a table');
-  const table = raw as Record<string, unknown>;
-  for (const key of Object.keys(table)) {
-    if (key !== 'auto_detect') failCodex(file, `[codex].${key} is not a known key (expected only "auto_detect")`);
-  }
-  const value = table.auto_detect;
+const readAutoDetect = (file: string, value: unknown): boolean => {
   if (value === undefined) return true;
   if (typeof value !== 'boolean') failCodex(file, 'codex.auto_detect must be true or false');
   return value as boolean;
+};
+
+const readProxyUrl = (file: string, table: Record<string, unknown>): string | undefined => {
+  const value = table.proxy_url;
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || value.trim() === '') failCodex(file, 'codex.proxy_url must be a non-empty string');
+  try {
+    return normalizeProxyUrl(value) ?? undefined;
+  } catch (error) {
+    failCodex(file, error instanceof Error ? error.message : String(error));
+  }
+};
+
+/**
+ * Parses `[codex]`. Accepted keys are `auto_detect` (boolean) and
+ * `proxy_url` (a proxy URL). A typo in a key (e.g. `auto_detecte = false`)
+ * or a wrong value type is rejected instead of being silently ignored, so an
+ * operator can never believe a setting is in effect while it is not. Absent
+ * `[codex]` means detection is enabled and no Codex-specific proxy is set.
+ */
+const readCodexTable = (file: string, raw: unknown): { autoDetect: boolean; proxyUrl?: string } => {
+  if (raw === undefined) return { autoDetect: true };
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) failCodex(file, '[codex] must be a table');
+  const table = raw as Record<string, unknown>;
+  for (const key of Object.keys(table)) {
+    if (key !== 'auto_detect' && key !== 'proxy_url') {
+      failCodex(file, `[codex].${key} is not a known key (expected "auto_detect" or "proxy_url")`);
+    }
+  }
+  return { autoDetect: readAutoDetect(file, table.auto_detect), proxyUrl: readProxyUrl(file, table) };
 };
 
 /**
@@ -81,11 +99,20 @@ export const injectAutoCodexProvider = (root: Record<string, unknown>, env: Node
 export interface CodexDetection {
   /** `[codex] auto_detect = false`: a local Codex login is ignored unless Codex is configured explicitly. Absent means detect. */
   codexAutoDetect?: false;
+  /**
+   * `[codex] proxy_url`: a proxy used only for Codex traffic (responses, auth,
+   * model catalog). When set it takes precedence over the global `[network]`/env
+   * proxy; when absent Codex inherits the global proxy.
+   */
+  codexProxyUrl?: string;
 }
 
-/** Applies `[codex] auto_detect` to a parsed settings file, adding the detected provider to `root` unless it is off. */
+/** Applies `[codex]` settings: auto-detect injection and the Codex-only proxy. */
 export const applyCodexDetection = (file: string, root: Record<string, unknown>, env: NodeJS.ProcessEnv): CodexDetection => {
-  if (!readCodexAutoDetect(file, root.codex)) return { codexAutoDetect: false };
+  const { autoDetect, proxyUrl } = readCodexTable(file, root.codex);
+  const result: CodexDetection = {};
+  if (proxyUrl !== undefined) result.codexProxyUrl = proxyUrl;
+  if (!autoDetect) return { ...result, codexAutoDetect: false };
   injectAutoCodexProvider(root, env);
-  return {};
+  return result;
 };

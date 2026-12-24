@@ -92,6 +92,10 @@ model = "does-not-exist"
       if (fail) throw new Error('endpoint down');
       return models as never;
     },
+    statuses: () => [],
+    snapshotModels: () => models as never,
+    ensure: async () => undefined,
+    refreshProvider: async () => ({ name: 'test', state: 'ready' as const, modelCount: 0 }),
   });
 
   it('merges discovered models so start_agent can compose them', async () => {

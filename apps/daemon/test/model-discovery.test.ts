@@ -41,4 +41,33 @@ describe('model source aggregation', () => {
       await scope.dispose();
     }
   });
+
+  it('exposes per-source reports with failure reasons', async () => {
+    const scope = new Scope('reports');
+    try {
+      const detailed = definePlugin({
+        name: 'source-detailed',
+        provides: ['modelSource'] as const,
+        resolveConfig: () => ({}),
+        apply(ctx) {
+          ctx.provide('modelSource', {
+            list: async () => [],
+            listReports: async () => [
+              { provider: 'ok', models: [discovered('m1')] },
+              { provider: 'bad', models: [], error: 'boom' },
+            ],
+          });
+        },
+      });
+      await loadPlugins(scope, [{
+        plugin: modelSourceMulti,
+        config: { sources: [{ plugin: detailed }] },
+      }]);
+      const reports = await scope.get('modelSource').listReports!();
+      expect(reports.map((r) => [r.provider, r.error])).toEqual([['ok', undefined], ['bad', 'boom']]);
+      expect(reports[0]?.models).toHaveLength(1);
+    } finally {
+      await scope.dispose();
+    }
+  });
 });

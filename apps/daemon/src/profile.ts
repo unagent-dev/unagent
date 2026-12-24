@@ -177,6 +177,13 @@ const discoverySourceEntries = (dataDir: string, providers: readonly ProviderEnt
   return entries;
 };
 
+const codexProxyConfig = (settings: Settings, cfg: Record<string, unknown>): { proxyUrl?: string } => {
+  const proxyUrl = typeof settings.codexProxyUrl === 'string'
+    ? settings.codexProxyUrl
+    : typeof cfg.proxyUrl === 'string' ? cfg.proxyUrl : undefined;
+  return proxyUrl === undefined ? {} : { proxyUrl };
+};
+
 export const discoveryPluginEntries = (dataDir: string, settings: Settings): PluginEntry[] => {
   // Selecting Codex must not remove the HTTP sources that let the user switch back.
   // Codex itself has its own /codex/models source below, not a generic GET /models.
@@ -218,11 +225,56 @@ export const discoveryPluginEntries = (dataDir: string, settings: Settings): Plu
       config: {
         ...(typeof cfg.authFile === 'string' ? { authFile: cfg.authFile } : {}),
         ...(typeof cfg.baseUrl === 'string' ? { baseUrl: cfg.baseUrl } : {}),
+        ...codexProxyConfig(settings, cfg),
       },
     });
   }
   return combineModelSources(entries);
 };
+
+/** Codex source config when the local login/explicit codex setup registers it. */
+const codexDiscoveryEntry = (dataDir: string, settings: Settings): PluginEntry | undefined => {
+  const codexModel = (settings.models ?? []).find((entry) => entry.plugin === modelCodexSubscription.name);
+  const explicitCodexModel = (settings.models ?? []).some(
+    (entry) => entry.plugin === modelCodexSubscription.name && entry.source === undefined,
+  );
+  const explicitCodexProvider = (settings.providers ?? []).some(
+    (entry) => entry.plugin === modelCodexSubscription.name,
+  );
+  let hasCodexLogin = false;
+  if (settings.codexAutoDetect !== false) {
+    const authFile = codexModel ? (codexModel.config as Record<string, unknown>).authFile : undefined;
+    hasCodexLogin = typeof authFile === 'string' ? existsSync(authFile) : existsSync(defaultCodexAuthPath());
+  }
+  if (!explicitCodexModel && !explicitCodexProvider && !hasCodexLogin) return undefined;
+  const cfg = (codexModel?.config ?? {}) as Record<string, unknown>;
+  return {
+    plugin: codexModelSource as unknown as PluginDefinition<unknown>,
+    config: {
+      ...(typeof cfg.authFile === 'string' ? { authFile: cfg.authFile } : {}),
+      ...(typeof cfg.baseUrl === 'string' ? { baseUrl: cfg.baseUrl } : {}),
+      ...codexProxyConfig(settings, cfg),
+    },
+  };
+};
+
+/** Built-in HTTP source entry for one provider. */
+const httpProviderEntry = (dataDir: string, settings: Settings, name: string): PluginEntry | undefined => {
+  const provider = (settings.providers ?? []).find((entry) => entry.name === name);
+  if (provider === undefined || !provider.discover) return undefined;
+  const source = provider.source ?? modelSourceHttp.name;
+  if (source !== modelSourceHttp.name) return undefined;
+  return { plugin: modelSourceHttp, config: { home: dataDir, providers: [modelSourceProvider(provider)] } };
+};
+
+/**
+ * Build the discovery entry for exactly one provider/tab. Used by manual reload so
+ * `r` refetches only the active provider instead of every endpoint. Returns
+ * `undefined` for providers without a built-in per-provider source (callers then
+ * fall back to a full refresh).
+ */
+export const discoveryProviderEntry = (dataDir: string, settings: Settings, name: string): PluginEntry | undefined =>
+  name === 'codex' ? codexDiscoveryEntry(dataDir, settings) : httpProviderEntry(dataDir, settings, name);
 
 /** Map daemon [memory] settings into the memory-local plugin's strict config. */
 export const memoryProfileConfig = (dataDir: string, settings: Settings) => {
@@ -279,14 +331,7 @@ export const defaultProfile = (dataDir: string, settings: Settings): PluginEntry
   { plugin: loopDefault, ...(settings.maxSteps === undefined ? {} : { config: { maxSteps: settings.maxSteps } }) },
   // Compaction context: same full-history projection as context-default until /compact writes a checkpoint.
   { plugin: compaction },
-  {
-    plugin: workspaceLocal,
-    config: {
-      ...settings.sandbox,
-      taskDir: join(dataDir, 'tasks'),
-      maxBackgroundProcesses: settings.backgroundTasks.maxShellProcesses,
-    },
-  },
+  { plugin: workspaceLocal, config: { ...settings.sandbox, taskDir: join(dataDir, 'tasks'), maxBackgroundProcesses: settings.backgroundTasks.maxShellProcesses } },
   { plugin: promptDefault, config: { home: dataDir } },
   // Global tool registration is off: the plugin's session/ready hook registers
   // memory tools per session from the fresh register_tools setting (via

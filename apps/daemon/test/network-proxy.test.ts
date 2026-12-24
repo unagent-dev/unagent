@@ -1,3 +1,7 @@
+import { execFile } from 'node:child_process';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { readNetworkSettings } from '../src/network-settings.ts';
 import { normalizeProxyUrl, resolveNetworkProxy } from '../src/network-proxy.ts';
@@ -78,4 +82,32 @@ describe('applyNetworkProxy', () => {
     expect(process.env.HTTP_PROXY).toBe('http://127.0.0.1:1086/');
     expect(process.env.NO_PROXY).toContain('.example.com');
   });
+
+  it('sends global fetch requests through the proxy', async () => {
+    const seen: string[] = [];
+    const proxy = createServer((request, response) => {
+      seen.push(request.url ?? '');
+      response.end('from the proxy');
+    });
+    proxy.on('connect', (request, socket) => {
+      seen.push(request.url ?? '');
+      socket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+    });
+    await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve));
+    const { port } = proxy.address() as AddressInfo;
+    const source = new URL('../src/apply-network-proxy.ts', import.meta.url).href;
+    // The proxy applies to a whole process, so a child process sets it.
+    const script = `
+      const { applyNetworkProxy } = await import(${JSON.stringify(source)});
+      applyNetworkProxy({ proxyUrl: 'http://127.0.0.1:${port}', noProxy: ['localhost'], source: 'settings' });
+      await fetch('http://service.invalid/models').catch(() => undefined);
+    `;
+    try {
+      await promisify(execFile)(process.execPath, ['--input-type=module', '--eval', script], { timeout: 20_000 });
+      expect(seen.join()).toContain('service.invalid');
+    } finally {
+      proxy.closeAllConnections();
+      proxy.close();
+    }
+  }, 30_000);
 });

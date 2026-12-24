@@ -34,6 +34,22 @@ export interface OpenedModel {
   provider: ModelProvider;
 }
 
+/** Per-provider discovery state for the `/model` picker. */
+export interface ModelProviderStatus {
+  /** Provider/tab key. */
+  name: string;
+  /** `loading` while a fetch is in flight; `ready` once resolved; `error` after retries. */
+  state: 'loading' | 'ready' | 'error';
+  /** Human-readable final failure reason when `state === 'error'`. */
+  error?: string;
+  /** Number of models currently available for this provider (cache included). */
+  modelCount: number;
+  /** Models are a stale last-good cache after a failed live fetch. */
+  stale?: boolean;
+  /** Epoch ms of the last settled fetch. */
+  updatedAt?: number;
+}
+
 /** Human-facing selection label: provider bracket plus the endpoint's raw id when known. */
 export const modelChoiceLabel = (choice: ModelChoice): string =>
   `[${choice.provider}] ${choice.info?.id ?? choice.name}`;
@@ -51,6 +67,16 @@ export interface ModelDirectory {
    * directory rather than clearing it.
    */
   refresh?(): Promise<void>;
+  /**
+   * Rebuilds the choices from the latest cached discovery snapshot without a
+   * network call, so a polling `/model` can reveal models a background fetch
+   * just stored. Also kicks off background discovery when nothing is fresh.
+   */
+  sync?(): Promise<void>;
+  /** Current per-provider discovery status for loading/error UI. */
+  providerStatuses?(): readonly ModelProviderStatus[];
+  /** Force-refresh a single provider/tab and return its settled status. */
+  refreshProvider?(name: string): Promise<ModelProviderStatus>;
   /**
    * A provider for `name`. The first call loads it, later calls reuse it; a
    * failed load is not cached, so it can be retried. Throws `model_unknown`

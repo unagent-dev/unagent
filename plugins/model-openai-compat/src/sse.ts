@@ -1,3 +1,5 @@
+import { asModelNetwork } from '@unagent/contracts';
+
 /**
  * Server-sent events reader: yields the `data:` payload of each event.
  * Handles CRLF, multi-line data fields, comments and chunk boundaries.
@@ -11,7 +13,7 @@ export async function* readSseData(body: ReadableStream<Uint8Array>, signal: Abo
   signal.addEventListener('abort', onAbort, { once: true });
   try {
     for (;;) {
-      const { value, done } = await reader.read();
+      const { value, done } = await asModelNetwork(reader.read());
       buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
       let newline = buffer.search(/\r?\n/);
       while (newline >= 0) {

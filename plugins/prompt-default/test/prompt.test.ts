@@ -98,6 +98,36 @@ describe('layered AGENTS.md prompt files', () => {
     expect(result.files.filter((file) => file.path === join(ownHome, 'AGENTS.md'))).toHaveLength(1);
   });
 
+  it('renders identical relative headers across differently rooted worktrees for prompt-cache reuse', async () => {
+    const base = await mkdtemp(join(tmpdir(), 'prompt-agents-cache-'));
+    const sections: string[] = [];
+    try {
+      for (const slug of ['team-alpha', 'team-beta']) {
+        const repo = join(base, slug, 'repo');
+        await mkdir(join(repo, '.git'), { recursive: true });
+        await writeFile(join(repo, 'AGENTS.md'), 'SHARED_REPO_RULE');
+        const result = await loadAgentsPrompt(repo, {
+          crossAgentHome: join(base, 'missing-cross'),
+          unagentHome: join(base, 'missing-own'),
+        });
+        sections.push(result.section ?? '');
+      }
+
+      expect(sections[0]).toBe(sections[1]);
+      expect(sections[0]).toContain('## AGENTS.md');
+      expect(sections[0]).not.toContain('team-alpha');
+      expect(sections[0]).not.toContain('team-beta');
+      // Reports keep the resolved absolute path for diagnostics.
+      const report = await loadAgentsPrompt(join(base, 'team-alpha', 'repo'), {
+        crossAgentHome: join(base, 'missing-cross'),
+        unagentHome: join(base, 'missing-own'),
+      });
+      expect(report.files[0]?.path).toBe(join(base, 'team-alpha', 'repo', 'AGENTS.md'));
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  });
+
   it('preserves closer files first under the character budget and reports omissions', async () => {
     const { ownHome, repo, pkg } = await setup();
     await writeFile(join(repo, 'AGENTS.md'), 'ROOT_' + 'r'.repeat(80));
@@ -118,7 +148,9 @@ describe('layered AGENTS.md prompt files', () => {
     expect(rootFile?.status).toBe('omitted');
     expect(result.section).toContain('PKG_');
     expect(result.section).toContain('[Omitted:');
-    expect(result.section).toContain(join(repo, 'AGENTS.md'));
+    // Project headers are cwd-relative (pkg is repo/packages/tui), not absolute.
+    expect(result.section).toContain('../../AGENTS.md');
+    expect(result.section).not.toContain(repo);
     expect(result.section).not.toContain('ROOT_rrrrrr');
   });
 

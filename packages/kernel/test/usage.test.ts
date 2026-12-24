@@ -37,6 +37,7 @@ describe('token usage', () => {
       expect(event.timing?.generationMs).toBeGreaterThanOrEqual(0);
     }
     const totals = projectSnapshot(session.log.events, 'idle').usage;
+    expect(model.requests.map((request) => request.sessionId)).toEqual([session.id, session.id]);
     expect(totals).toMatchObject({ requests: 2, input: 2200, output: 100, reasoning: 0, cached: 900, cacheBase: 2200, lastInput: 1200 });
     expect(totals.outputGenerationMs).toBeGreaterThanOrEqual(0);
     expect(totals.timedOutput).toBeGreaterThanOrEqual(0);

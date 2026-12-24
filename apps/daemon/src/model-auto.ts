@@ -1,5 +1,7 @@
 import {
   HarnessError,
+  ModelNetworkError,
+  ModelRequestError,
   configObject,
   definePlugin,
   type ModelEvent,
@@ -35,7 +37,7 @@ const isFallbackError = (error: unknown, signal: AbortSignal): boolean => {
   if (error instanceof ResponsesHttpError) {
     return FALLBACK_STATUSES.has(error.status) || error.status >= 500;
   }
-  if (error instanceof TypeError) return true;
+  if (error instanceof ModelNetworkError) return true;
   const message = error instanceof Error ? error.message : String(error);
   return /HTTP (400|404|405|422|501|5\d{2})\b/.test(message);
 };
@@ -87,6 +89,7 @@ export class ModelAutoProvider implements ModelProvider {
   }
 
   async *stream(request: ModelRequest, signal: AbortSignal): AsyncGenerator<ModelEvent> {
+    let passing: ModelRequestError | undefined;
     if (!this.responsesRouteUnsupported) {
       const iterator = this.responsesProvider().stream(request, signal);
       let first: IteratorResult<ModelEvent> | undefined;
@@ -94,6 +97,7 @@ export class ModelAutoProvider implements ModelProvider {
         first = await iterator.next();
       } catch (error) {
         if (!isFallbackError(error, signal)) throw error;
+        if (error instanceof ModelRequestError && error.transient) passing = error;
         if (error instanceof ResponsesHttpError && [404, 405, 501].includes(error.status)) {
           this.responsesRouteUnsupported = true;
         }
@@ -104,7 +108,17 @@ export class ModelAutoProvider implements ModelProvider {
         return;
       }
     }
-    yield* this.compatProvider().stream(request, signal);
+    let answered = false;
+    try {
+      for await (const event of this.compatProvider().stream(request, signal)) {
+        answered = true;
+        yield event;
+      }
+    } catch (error) {
+      // An endpoint with only /responses answers 404 here; its own passing failure is the one to report and retry.
+      if (passing !== undefined && !answered && !signal.aborted) throw passing;
+      throw error;
+    }
   }
 }
 

@@ -1,4 +1,4 @@
-import type { FinishReason, JsonValue, ModelEvent, ModelProvider, ModelRequest } from '@unagent/contracts';
+import { asModelNetwork, httpErrorOptions, ModelRequestError, type FinishReason, type JsonValue, type ModelEvent, type ModelProvider, type ModelRequest } from '@unagent/contracts';
 import { DEEPSEEK_SERVER_TOOLS, WEB_SEARCH, buildBody, mapFinish, parseArguments, type ThinkingOptions } from './mapping.ts';
 import type { StructuredOutputMode } from './structured-output.ts';
 import { readSseData } from './sse.ts';
@@ -66,6 +66,11 @@ const mergeToolCall = (pending: Map<number, PendingCall>, delta: DeltaToolCall):
 const errorText = async (response: Response): Promise<string> => {
   const body = await response.text().catch(() => '');
   return `model endpoint returned HTTP ${response.status}: ${body.slice(0, 500)}`;
+};
+
+const responseError = async (response: Response): Promise<ModelRequestError> => {
+  const detail = await errorText(response);
+  return new ModelRequestError(detail, httpErrorOptions(response, detail));
 };
 
 interface StreamState {
@@ -157,12 +162,12 @@ export class OpenAiCompatProvider implements ModelProvider {
     const auth: Record<string, string> = apiKey === undefined ? {} : { authorization: `Bearer ${apiKey}` };
     const url = `${baseUrl.replace(/\/+$/, '')}/chat/completions`;
     const send = async (structuredMode: StructuredOutputMode | undefined): Promise<Response> =>
-      (this.options.fetch ?? fetch)(url, {
+      asModelNetwork((this.options.fetch ?? fetch)(url, {
         method: 'POST',
         signal,
         headers: { 'content-type': 'application/json', ...auth, ...headers },
         body: JSON.stringify(buildBody(request, model, includeUsage, thinking, this.options.webSearch === true, structuredMode)),
-      });
+      }));
 
     let response = await send(this.options.structuredOutput ?? 'json_object');
     if (!response.ok || response.body === null) {
@@ -176,10 +181,10 @@ export class OpenAiCompatProvider implements ModelProvider {
         this.options.structuredOutput !== 'none'
       ) {
         response = await send('none');
-        if (!response.ok || response.body === null) throw new Error(await errorText(response));
+        if (!response.ok || response.body === null) throw await responseError(response);
         return response.body;
       }
-      throw new Error(detail);
+      throw new ModelRequestError(detail, httpErrorOptions(response, detail));
     }
     return response.body;
   }

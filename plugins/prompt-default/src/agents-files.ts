@@ -1,6 +1,6 @@
 import { readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 
 export const AGENTS_FILE = 'AGENTS.md';
 
@@ -120,6 +120,8 @@ export const loadAgentsPrompt = async (
 
   if (loaded.length === 0) return { section: null, files: [] };
 
+  const projectRoot = (await findProjectChain(cwd))[0] ?? resolve(cwd);
+
   let budget = Math.max(0, Math.floor(maxChars));
   const selected = new Map<string, SelectedFile>();
 
@@ -157,12 +159,36 @@ export const loadAgentsPrompt = async (
     .filter((file): file is SelectedFile => file !== undefined);
 
   return {
-    section: renderSection(ordered, maxChars),
+    section: renderSection(ordered, maxChars, resolve(cwd), projectRoot),
     files: ordered.map((file) => file.report),
   };
 };
 
-const renderSection = (files: readonly SelectedFile[], maxChars: number): string => {
+/**
+ * Model-visible header label for an instruction file.
+ *
+ * Managed worktrees give every Team a unique absolute root, so an absolute
+ * header would make the system-prompt prefix differ per Team and prevent
+ * cross-Team prompt-cache reuse. Files inside the project boundary are shown
+ * relative to the session cwd with POSIX separators (stable across worktrees,
+ * and directly resolvable by file tools). User-level files outside that
+ * boundary keep their absolute path, which is stable per user. The resolved
+ * absolute path stays in {@link AgentsFileReport.path} for diagnostics.
+ */
+export const displayAgentsPath = (filePath: string, cwd: string, projectRoot: string): string => {
+  const resolved = resolve(filePath);
+  const rootRelative = relative(resolve(projectRoot), resolved);
+  const insideProject = rootRelative !== '' && rootRelative !== '..' && !rootRelative.startsWith(`..${sep}`);
+  if (!insideProject) return resolved;
+  return relative(resolve(cwd), resolved).split(sep).join('/');
+};
+
+const renderSection = (
+  files: readonly SelectedFile[],
+  maxChars: number,
+  cwd: string,
+  projectRoot: string,
+): string => {
   const lines = [
     '# AGENTS.md',
     '',
@@ -173,7 +199,7 @@ const renderSection = (files: readonly SelectedFile[], maxChars: number): string
   ];
 
   for (const file of files) {
-    lines.push('## ' + file.report.path, '');
+    lines.push('## ' + displayAgentsPath(file.report.path, cwd, projectRoot), '');
 
     if (file.report.status === 'omitted') {
       lines.push(

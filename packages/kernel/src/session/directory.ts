@@ -1,4 +1,4 @@
-import { HarnessError, type DiscoveredModel, type ModelChoice, type ModelDirectory, type ModelInfo, type OpenedModel, type PluginDefinition, type SessionEvent } from '@unagent/contracts';
+import { HarnessError, type DiscoveredModel, type ModelChoice, type ModelDirectory, type ModelInfo, type ModelProviderStatus, type OpenedModel, type PluginDefinition, type SessionEvent } from '@unagent/contracts';
 import { loadPlugins } from '../host/plugin-host.ts';
 import type { Scope } from '../host/scope.ts';
 
@@ -103,6 +103,13 @@ const indexEntries = (entries: readonly ModelEntrySpec[]): { byName: Map<string,
   return { byName, choices: entries.map(choiceOf) };
 };
 
+export interface ModelDirectoryHooks {
+  /** Rebuild entries from the latest cached discovery snapshot (no network). */
+  peek?: () => Promise<readonly ModelEntrySpec[]>;
+  providerStatuses?: () => readonly ModelProviderStatus[];
+  refreshProvider?: (name: string) => Promise<ModelProviderStatus>;
+}
+
 /** A per-session model directory plus the name of the model a fresh session runs. */
 export interface SessionModelResolution {
   directory: ModelDirectory;
@@ -113,17 +120,22 @@ export const createModelDirectory = (
   scope: Scope,
   entries: readonly ModelEntrySpec[],
   reload?: () => Promise<readonly ModelEntrySpec[]>,
+  hooks: ModelDirectoryHooks = {},
 ): ModelDirectory => {
   let index = indexEntries(entries);
   const opened = new Map<string, Promise<OpenedModel>>();
   let refreshing: Promise<void> | undefined;
+
+  const applyEntries = async (next: readonly ModelEntrySpec[]): Promise<void> => {
+    index = indexEntries(next);
+  };
 
   const refresh = (): Promise<void> => {
     if (reload === undefined) return Promise.resolve();
     if (refreshing !== undefined) return refreshing;
     refreshing = (async () => {
       try {
-        index = indexEntries(await reload());
+        await applyEntries(await reload());
       } catch {
         // Discovery is fail-soft: keep the last good directory on a transient error.
       }
@@ -133,9 +145,27 @@ export const createModelDirectory = (
     return refreshing;
   };
 
+  const sync = async (): Promise<void> => {
+    if (hooks.peek === undefined) return;
+    try {
+      await applyEntries(await hooks.peek());
+    } catch {
+      // A snapshot rebuild failure keeps the current index.
+    }
+  };
+
   return {
     list: () => index.choices,
     refresh,
+    sync,
+    providerStatuses: hooks.providerStatuses,
+    refreshProvider: hooks.refreshProvider === undefined
+      ? undefined
+      : async (name) => {
+          const status = await hooks.refreshProvider!(name);
+          await sync();
+          return status;
+        },
     open(name) {
       const entry = index.byName.get(name);
       if (entry === undefined) {

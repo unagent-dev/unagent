@@ -145,6 +145,22 @@ describe('daemon end to end', () => {
     expect(texts(run.model.requests.at(-1), 'assistant')).toEqual(['"answer 0"']);
   });
 
+  it('finishes the turn after a passing endpoint failure, without running the finished command again', async () => {
+    const script = "require('fs').appendFileSync('runs.txt', 'x')";
+    const run = await start((index) => {
+      if (index === 0) return { tool: 'shell', args: { command: `"${process.execPath}" -e "${script}"` } };
+      return index < 3 ? { status: 503, error: 'overloaded', headers: { 'retry-after': '0' } } : { text: 'done' };
+    }, compat);
+    const { client } = run.daemon;
+    const { sessionId } = await client.client.call('session.create', { cwd: run.sandbox.workspace });
+    await client.client.call('turn.submit', { sessionId, text: 'go' });
+
+    expect(outcomeOf(await client.waitFor('turn/completed'))).toEqual({ status: 'completed' });
+    expect(run.model.requests).toHaveLength(4);
+    expect(client.events.filter((event) => event.type === 'model/attempt')).toHaveLength(2);
+    expect(await readFile(join(run.sandbox.workspace, 'runs.txt'), 'utf8')).toBe('x');
+  });
+
   it('falls back to Chat Completions when the endpoint has no Responses API', async () => {
     const run = await start(() => ({ text: 'hello' }));
     const { client } = run.daemon;

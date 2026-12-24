@@ -1,4 +1,4 @@
-import type { JsonValue, ModelEvent } from '@unagent/contracts';
+import { asModelNetwork, isTransientCode, ModelRequestError, type JsonValue, type ModelEvent } from '@unagent/contracts';
 
 export interface CodexToolCallState {
   /** The `call_id` sent back as `function_call_output` and used by the kernel. */
@@ -16,6 +16,7 @@ export interface CodexStreamState {
   finish: 'stop' | 'tool_use' | 'length';
   usage?: { input: number; output: number; cached?: number; reasoning?: number };
   failed?: string;
+  failedCode?: unknown;
 }
 
 export const createCodexStreamState = (): CodexStreamState => ({ tools: new Map(), toolOrder: [], finish: 'stop' });
@@ -45,6 +46,7 @@ const noteFailure = (event: Record<string, unknown>, state: CodexStreamState): M
   const response = asRecord(event.response);
   const error = asRecord(response?.error) ?? asRecord(event.error);
   state.failed = typeof error?.message === 'string' ? error.message : 'Codex subscription stream failed';
+  state.failedCode = error?.code;
   return [];
 };
 
@@ -92,17 +94,24 @@ const finishCallItem = (event: Record<string, unknown>, state: CodexStreamState)
   return [{ type: 'tool.call', id: call.id, name: call.name, args: parseArgs(call.arguments) }];
 };
 
+const finiteNonNegative = (value: unknown): number | undefined => {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return undefined;
+  return value;
+};
+
 const noteUsage = (event: Record<string, unknown>, state: CodexStreamState): ModelEvent[] => {
   const response = asRecord(event.response);
   const usage = asRecord(response?.usage);
   if (!usage) return [];
   const inputDetails = asRecord(usage.input_tokens_details);
   const outputDetails = asRecord(usage.output_tokens_details);
+  const cached = finiteNonNegative(inputDetails?.cached_tokens);
+  const reasoning = finiteNonNegative(outputDetails?.reasoning_tokens);
   state.usage = {
     input: Number(usage.input_tokens ?? 0),
     output: Number(usage.output_tokens ?? 0),
-    cached: Number(inputDetails?.cached_tokens ?? 0) || undefined,
-    reasoning: Number(outputDetails?.reasoning_tokens ?? 0) || undefined,
+    ...(cached === undefined ? {} : { cached }),
+    ...(reasoning === undefined ? {} : { reasoning }),
   };
   if (response?.status === 'incomplete') state.finish = 'length';
   else if (state.toolOrder.some((id) => state.tools.get(id)?.emitted)) state.finish = 'tool_use';
@@ -140,7 +149,7 @@ export const mapCodexEvent = (raw: unknown, state: CodexStreamState): ModelEvent
 
 export const closingEvents = (state: CodexStreamState): ModelEvent[] => {
   const events: ModelEvent[] = [];
-  if (state.failed) throw new Error('model-codex-subscription: ' + state.failed);
+  if (state.failed) throw new ModelRequestError('model-codex-subscription: ' + state.failed, { transient: isTransientCode(state.failedCode) });
   if (state.usage) events.push({ type: 'usage', ...state.usage });
   for (const id of state.toolOrder) {
     const call = state.tools.get(id);
@@ -164,7 +173,7 @@ export async function* readSseData(body: ReadableStream<Uint8Array>, signal: Abo
   signal.addEventListener('abort', onAbort, { once: true });
   try {
     for (;;) {
-      const { value, done } = await reader.read();
+      const { value, done } = await asModelNetwork(reader.read());
       buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
       let nl = buffer.search(/\r?\n/);
       while (nl >= 0) {

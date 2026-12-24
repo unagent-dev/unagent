@@ -125,4 +125,19 @@ describe('Responses SSE reasoning aggregation', () => {
     expect(raw).toHaveLength(1);
     expect((raw[0]?.content as { items: { encrypted_content: string }[] }).items[0]?.encrypted_content).toBe('cut');
   });
+
+  it('keeps explicit zero cached tokens while omitting cache when details are absent', () => {
+    const zero = collect([
+      {
+        type: 'response.completed',
+        response: { status: 'completed', usage: { input_tokens: 10, output_tokens: 2, input_tokens_details: { cached_tokens: 0 } } },
+      },
+    ]);
+    expect(zero.find((event) => event.type === 'usage')).toMatchObject({ cached: 0 });
+
+    const absent = collect([
+      { type: 'response.completed', response: { status: 'completed', usage: { input_tokens: 10, output_tokens: 2 } } },
+    ]);
+    expect(absent.find((event) => event.type === 'usage')).toEqual({ type: 'usage', input: 10, output: 2 });
+  });
 });

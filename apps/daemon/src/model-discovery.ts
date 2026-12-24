@@ -1,4 +1,4 @@
-import { configObject, definePlugin, HarnessError, type PluginEntry, type ModelSource } from '@unagent/contracts';
+import { configObject, definePlugin, HarnessError, type ModelProviderReport, type PluginEntry, type ModelSource } from '@unagent/contracts';
 import { loadPlugins, Scope } from '@unagent/kernel';
 
 interface MultiSourceConfig {
@@ -36,18 +36,33 @@ export const modelSourceMulti = definePlugin<MultiSourceConfig>({
       throw error;
     }
 
+    const collectReports = async (): Promise<ModelProviderReport[]> => {
+      const reports = await Promise.all(sources.map(async (source): Promise<ModelProviderReport[]> => {
+        try {
+          if (typeof source.listReports === 'function') return await source.listReports();
+          const models = await source.list();
+          // A source without detailed reports is one unnamed provider group.
+          const provider = models[0]?.provider ?? 'default';
+          return [{ provider, models }];
+        } catch (error) {
+          return [{
+            provider: 'unknown',
+            models: [],
+            error: error instanceof Error && error.message ? error.message : String(error),
+          }];
+        }
+      }));
+      return reports.flat();
+    };
+
     ctx.effect(() => () => children.dispose());
     ctx.provide('modelSource', {
       async list() {
-        const lists = await Promise.all(sources.map(async (source) => {
-          try {
-            return await source.list();
-          } catch {
-            // Discovery is best-effort: one offline endpoint must not hide the others.
-            return [];
-          }
-        }));
-        return lists.flat();
+        const reports = await collectReports();
+        return reports.flatMap((report) => report.models);
+      },
+      async listReports() {
+        return collectReports();
       },
     });
   },

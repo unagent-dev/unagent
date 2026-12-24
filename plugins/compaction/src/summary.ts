@@ -1,4 +1,4 @@
-import { userContentToText, toolContentToText, type ChatMessage, type ModelProvider, type ModelRequest } from '@unagent/contracts';
+import { modelRetryDelay, toolContentToText, userContentToText, waitUnlessAborted, type ChatMessage, type ModelProvider, type ModelRequest } from '@unagent/contracts';
 
 /**
  * Structured checkpoint prompt. The shape follows what long coding tasks need
@@ -77,18 +77,29 @@ export const collectSummary = async (
   signal: AbortSignal,
   onProgress?: (progress: SummaryStreamProgress) => void,
 ): Promise<string> => {
-  let text = '';
   let lastReportAt = 0;
-  for await (const event of model.stream(request, signal)) {
-    if (event.type !== 'text.delta') continue;
-    text += event.text;
-    if (onProgress) {
-      const now = Date.now();
-      if (lastReportAt === 0 || now - lastReportAt >= SUMMARY_PROGRESS_INTERVAL_MS) {
-        lastReportAt = now;
-        onProgress({ chars: text.length, outputTokens: estimateSummaryTokens(text) });
+  const attempt = async (): Promise<string> => {
+    let text = '';
+    for await (const event of model.stream(request, signal)) {
+      if (event.type !== 'text.delta') continue;
+      text += event.text;
+      if (onProgress) {
+        const now = Date.now();
+        if (lastReportAt === 0 || now - lastReportAt >= SUMMARY_PROGRESS_INTERVAL_MS) {
+          lastReportAt = now;
+          onProgress({ chars: text.length, outputTokens: estimateSummaryTokens(text) });
+        }
       }
     }
+    return text.trim();
+  };
+  for (let retries = 0; ; retries += 1) {
+    try {
+      return await attempt();
+    } catch (error) {
+      // Without its summary a turn over the limit fails, so a passing failure is retried like any model request.
+      const delay = signal.aborted ? null : modelRetryDelay(error, retries);
+      if (delay === null || !(await waitUnlessAborted(delay, signal))) throw error;
+    }
   }
-  return text.trim();
 };

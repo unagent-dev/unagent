@@ -327,11 +327,11 @@ describe('switching the model of a session', () => {
     expect(menu.menu.title).toContain('now alpha');
     // One tab per provider, the session's own one active; the list holds that tab's models.
     expect(menu.menu.tabs.map((tab) => [tab.label, tab.command, tab.active])).toEqual([['alpha', 'model #alpha', true], ['beta', 'model #beta', false]]);
-    expect(menu.menu.items.map((item) => item.label)).toEqual(['[alpha] alpha  ✓']);
+    expect(menu.menu.items.map((item) => item.label)).toEqual(['[alpha] alpha  ✓', '↻ Reload alpha']);
 
     const other = await kernel.bus.runCommand(me, session.id, 'model', '#beta');
     const betaTab = (other.actions[0] as unknown as { menu: { items: { label: string; command?: string; preview?: string[] }[] } }).menu;
-    expect(betaTab.items.map((item) => item.label)).toEqual(['[beta] beta']);
+    expect(betaTab.items.map((item) => item.label)).toEqual(['[beta] beta', '↻ Reload beta']);
     expect(betaTab.items[0]?.command).toBe('model beta');
     // The preview carries the description and what the endpoint said.
     expect(betaTab.items[0]?.preview).toEqual(['The careful one.', 'provider: beta', 'context window: 128k']);

@@ -3,7 +3,7 @@ import type { JsonValue, ModelEvent, ModelProvider, ModelRequest } from '@unagen
 export type FakeReply =
   | { events: ModelEvent[] }
   | { hang: true; before: ModelEvent[] }
-  | { fail: string; before: ModelEvent[] }
+  | { fail: string | Error; before: ModelEvent[] }
   | ((request: ModelRequest) => FakeReply);
 
 export const say = (text: string, chunks = 1): FakeReply => {
@@ -28,7 +28,7 @@ export const callTool = (name: string, args: JsonValue, id = `call_${name}_${Mat
 /** Emits `before`, then waits until the turn is aborted. */
 export const hang = (before: ModelEvent[] = []): FakeReply => ({ hang: true, before });
 
-export const fail = (message: string, before: ModelEvent[] = []): FakeReply => ({ fail: message, before });
+export const fail = (message: string | Error, before: ModelEvent[] = []): FakeReply => ({ fail: message, before });
 
 const tick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
@@ -65,7 +65,7 @@ export class FakeModel implements ModelProvider {
       if (signal.aborted) throw abortError();
       yield event;
     }
-    if ('fail' in reply) throw new Error(reply.fail);
+    if ('fail' in reply) throw typeof reply.fail === 'string' ? new Error(reply.fail) : reply.fail;
     if ('hang' in reply) {
       await tick();
       for (const resolve of this.hangWaiters.splice(0)) resolve();

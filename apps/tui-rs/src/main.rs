@@ -722,6 +722,7 @@ fn run(
         let now = Instant::now();
         if now >= next_tick {
             app.tick = app.tick.wrapping_add(1);
+            let poll_started = app.poll_due_live_menu(now);
             let animation_active = app.running
                 || app.task_view_open
                 || !app.stream_text.is_empty()
@@ -729,6 +730,7 @@ fn run(
                 || !app.running_tools.is_empty()
                 || app.copy_feedback.is_some()
                 || app.compact.as_ref().is_some_and(|state| state.active())
+                || app.menu_animation_active()
                 || app
                     .plan_steps
                     .iter()
@@ -736,7 +738,7 @@ fn run(
             // Avoid periodic full redraws while idle; continuous redraws can
             // interfere with terminal IME composition and waste input latency.
             // A custom avatar redraws only on its frame boundaries while visible.
-            if animation_active || app.avatar_frame_changed() {
+            if animation_active || app.avatar_frame_changed() || poll_started {
                 dirty = true;
             }
             // Schedule from the current time so a burst of input events cannot
@@ -1132,7 +1134,7 @@ fn handle_key(app: &mut App, key: KeyEvent) {
 
     if app.command_menu.is_some() {
         match key.code {
-            KeyCode::Esc => app.command_menu = None,
+            KeyCode::Esc => app.close_command_menu(),
             KeyCode::Up => app.menu_index = app.menu_index.saturating_sub(1),
             KeyCode::Down => {
                 let count = app.menu_item_count();
@@ -1142,6 +1144,9 @@ fn handle_key(app: &mut App, key: KeyEvent) {
             }
             KeyCode::Left | KeyCode::Right => app.run_menu_tab(key.code == KeyCode::Right),
             KeyCode::Enter => app.run_selected_menu_item(),
+            KeyCode::Char('r') if app.menu_filter.is_empty() => {
+                app.reload_active_menu_provider();
+            }
             KeyCode::Backspace => {
                 app.menu_filter.pop();
                 app.menu_index = 0;

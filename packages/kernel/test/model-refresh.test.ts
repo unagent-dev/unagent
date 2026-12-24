@@ -73,7 +73,7 @@ const tabsOf = (result: CommandResult): string[] | undefined => {
 };
 
 describe('model discovery refresh', () => {
-  it('refreshes on each /model open, preserves the list on failure, and drops removed models', async () => {
+  it('opens immediately, refreshes one provider via reload, preserves on failure, and drops removed models', async () => {
     let calls = 0;
     const list = async (): Promise<DiscoveredModel[]> => {
       calls += 1;
@@ -85,20 +85,30 @@ describe('model discovery refresh', () => {
     const kernel = await boot(list);
     const session = await kernel.sessions.create({ cwd: '/w' });
     const open = () => kernel.bus.runCommand(me, session.id, 'model', '');
+    const reload = (provider: string) => kernel.bus.runCommand(me, session.id, 'model', `reload ${provider}`);
     expect(calls).toBe(1);
 
-    expect(tabsOf(await open())).toEqual(['alpha', 'beta']);
+    // Bare /model opens from the current snapshot without waiting for discovery.
+    const first = await open();
+    expect(tabsOf(first)).toBeUndefined();
+    expect(calls).toBe(1);
+    expect(session.models().map((choice) => choice.name)).toEqual(['alpha']);
+
+    // Manual reload of the active provider runs discovery and reveals beta.
+    expect(tabsOf(await reload('alpha'))).toEqual(['alpha', 'beta']);
     expect(calls).toBe(2);
     expect(session.models().map((choice) => choice.name)).toEqual(['alpha', 'beta']);
 
-    // Switching provider tabs uses the already-refreshed menu and must not refetch.
+    // Switching provider tabs uses the current list and must not refetch.
     await kernel.bus.runCommand(me, session.id, 'model', '#beta');
     expect(calls).toBe(2);
 
-    expect(tabsOf(await open())).toEqual(['alpha', 'beta']);
+    // A failed refresh keeps the last good list.
+    expect(tabsOf(await reload('alpha'))).toEqual(['alpha', 'beta']);
     expect(calls).toBe(3);
 
-    expect(tabsOf(await open())).toBeUndefined();
+    // A successful empty refresh drops the removed discovered model; alpha stays.
+    expect(tabsOf(await reload('alpha'))).toBeUndefined();
     expect(calls).toBe(4);
     expect(session.models().map((choice) => choice.name)).toEqual(['alpha']);
   });

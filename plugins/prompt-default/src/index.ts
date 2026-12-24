@@ -7,6 +7,7 @@ export {
   DEFAULT_AGENTS_MAX_CHARS,
   defaultCrossAgentHome,
   defaultUnagentHome,
+  displayAgentsPath,
   discoverAgentsFiles,
   findProjectChain,
   loadAgentsPrompt,

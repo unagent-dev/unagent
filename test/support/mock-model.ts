@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 export type MockReply =
   | { text: string }
   | { tool: string; args: Record<string, unknown> }
-  | { status: number; error: string };
+  | { status: number; error: string; headers?: Record<string, string> };
 
 export interface MockMessage {
   role: string;
@@ -36,8 +36,8 @@ const readBody = async (request: IncomingMessage): Promise<WireBody> => {
   return text === '' ? {} : (JSON.parse(text) as WireBody);
 };
 
-const sendError = (response: ServerResponse, status: number, message: string): void => {
-  response.writeHead(status, { 'content-type': 'application/json' });
+const sendError = (response: ServerResponse, status: number, message: string, headers: Record<string, string> = {}): void => {
+  response.writeHead(status, { 'content-type': 'application/json', ...headers });
   response.end(JSON.stringify({ error: { message } }));
 };
 
@@ -76,7 +76,7 @@ export const startMockModel = async (answer: (index: number, request: MockReques
       const index = answered;
       answered += 1;
       const reply = answer(index, seen);
-      if ('status' in reply) return sendError(response, reply.status, reply.error);
+      if ('status' in reply) return sendError(response, reply.status, reply.error, reply.headers);
       return sendStream(response, reply, index);
     })().catch((error: unknown) => sendError(response, 500, String(error)));
   });

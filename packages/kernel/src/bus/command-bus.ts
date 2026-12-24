@@ -139,6 +139,19 @@ export class CommandBus {
         live();
         await session.refreshModels();
       },
+      syncModels: async () => {
+        live();
+        await session.modelSwitch.sync();
+      },
+      modelProviderStatuses: async () => {
+        live();
+        return session.modelSwitch.providerStatuses();
+      },
+      refreshModelProvider: async (name: string) => {
+        live();
+        this.require(principal, 'session.command');
+        return session.modelSwitch.refreshProvider(name);
+      },
       model: () => {
         live();
         return session.modelName();

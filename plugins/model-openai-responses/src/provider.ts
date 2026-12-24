@@ -1,4 +1,4 @@
-import type { ModelEvent, ModelProvider, ModelRequest } from '@unagent/contracts';
+import { asModelNetwork, httpErrorOptions, isTransientCode, ModelRequestError, type ModelEvent, type ModelProvider, type ModelRequest, type ModelRequestErrorOptions } from '@unagent/contracts';
 import { buildResponsesBody, type ResponsesBodyOptions } from './responses-messages.ts';
 import {
   closingResponsesEvents,
@@ -24,13 +24,12 @@ export interface OpenAiResponsesOptions extends ResponsesBodyOptions {
   warn?: (message: string) => void;
 }
 
-export class ResponsesHttpError extends Error {
-  readonly status: number;
+export class ResponsesHttpError extends ModelRequestError {
+  declare readonly status: number;
 
-  constructor(status: number, message: string) {
-    super(message);
+  constructor(status: number, message: string, options: ModelRequestErrorOptions = httpErrorOptions({ status }, message)) {
+    super(message, { ...options, status });
     this.name = 'ResponsesHttpError';
-    this.status = status;
   }
 }
 
@@ -43,7 +42,7 @@ const defaultWarn = (message: string): void => console.warn(message);
 
 type OpenAttempt =
   | { ok: true; stream: ReadableStream<Uint8Array> }
-  | { ok: false; status: number; detail: string };
+  | { ok: false; status: number; detail: string; error: ModelRequestErrorOptions };
 
 export class OpenAiResponsesProvider implements ModelProvider {
   readonly id: string;
@@ -83,14 +82,15 @@ export class OpenAiResponsesProvider implements ModelProvider {
     };
     if (this.options.apiKey !== undefined) headers.authorization = `Bearer ${this.options.apiKey}`;
 
-    const response = await (this.options.fetch ?? fetch)(url, {
+    const response = await asModelNetwork((this.options.fetch ?? fetch)(url, {
       method: 'POST',
       signal,
       headers,
       body: JSON.stringify(body),
-    });
+    }));
     if (response.ok && response.body !== null) return { ok: true, stream: response.body };
-    return { ok: false, status: response.status, detail: await errorText(response) };
+    const detail = await errorText(response);
+    return { ok: false, status: response.status, detail, error: httpErrorOptions(response, detail) };
   }
 
   /**
@@ -109,7 +109,7 @@ export class OpenAiResponsesProvider implements ModelProvider {
       degradeResponsesReasoning(this.capabilities, attempt.detail);
       attempt = await this.openAttempt(request, signal);
     }
-    if (!attempt.ok) throw new ResponsesHttpError(attempt.status, attempt.detail);
+    if (!attempt.ok) throw new ResponsesHttpError(attempt.status, attempt.detail, attempt.error);
     return attempt.stream;
   }
 
@@ -128,7 +128,7 @@ export class OpenAiResponsesProvider implements ModelProvider {
       }
       yield* events(mapResponsesEvent(event, state));
     }
-    if (state.failed !== undefined) throw new Error(`model-openai-responses: ${state.failed}`);
+    if (state.failed !== undefined) throw new ModelRequestError(`model-openai-responses: ${state.failed}`, { transient: isTransientCode(state.failedCode) });
     yield* events(closingResponsesEvents(state));
   }
 }

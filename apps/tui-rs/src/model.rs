@@ -725,6 +725,12 @@ pub struct App {
     pub command_menu: Option<Value>,
     pub menu_index: usize,
     pub menu_filter: String,
+    /// Next instant at which a live menu should request its active tab again.
+    pub menu_live_deadline: Option<Instant>,
+    /// Poll interval advertised by the current live menu.
+    pub menu_poll_ms: u64,
+    /// Command RPC ids whose menu response is a background poll replacement.
+    menu_poll_request_ids: HashSet<u64>,
     pub agent_picker_open: bool,
     /// Row 0 is main; rows 1..=panel_agents().len() are agents.
     pub agent_picker_index: usize,
@@ -889,6 +895,9 @@ impl App {
             command_menu: None,
             menu_index: 0,
             menu_filter: String::new(),
+            menu_live_deadline: None,
+            menu_poll_ms: 1_000,
+            menu_poll_request_ids: HashSet::new(),
             agent_picker_open: false,
             agent_picker_index: 0,
             agent_panel_offset: 0,
@@ -1724,6 +1733,8 @@ impl App {
                 }
             }
             "model/attempt" => {
+                // A retry streams the answer again from the start.
+                self.stream_text.clear();
                 self.clear_stream_reasoning();
                 self.push_line(
                     format!(
@@ -3756,7 +3767,7 @@ impl App {
         self.run_command(line, false);
     }
 
-    fn run_command(&mut self, line: &str, echo: bool) {
+    fn run_command(&mut self, line: &str, echo: bool) -> Option<u64> {
         let line = line.trim();
         let line = line.strip_prefix('/').unwrap_or(line);
         let (name, args) = match line.split_once(char::is_whitespace) {
@@ -3764,7 +3775,7 @@ impl App {
             None => (line.trim(), ""),
         };
         if name.is_empty() {
-            return;
+            return None;
         }
         if echo {
             self.push_line(
@@ -3776,14 +3787,14 @@ impl App {
         // `attachment.put` before the refs can be submitted.
         if name == "image" {
             self.run_image_command(args);
-            return;
+            return None;
         }
         if name == "task-view" {
             self.open_task_view(None);
-            return;
+            return None;
         }
         if self.session_id.is_empty() {
-            return;
+            return None;
         }
         let id = self.send_rpc(
             "command.run",
@@ -3795,6 +3806,7 @@ impl App {
             // event. The optimistic slash row is the one transcript entry we keep.
             self.command_input_waiters.push(id);
         }
+        Some(id)
     }
 
     /// `/image <path> [paths...]` plus `clear`/`remove <n>` staging controls.
@@ -3912,6 +3924,7 @@ impl App {
         let Some(id) = message.get("id").and_then(Value::as_u64) else {
             return;
         };
+        let menu_poll_response = self.menu_poll_request_ids.remove(&id);
         if let Some(draft) = self.pending_agent_sends.remove(&id) {
             if let Some(error) = message.get("error") {
                 // Restore the draft only if the user has not started typing anew.
@@ -4121,9 +4134,15 @@ impl App {
         }
         if let Some(error) = message.get("error") {
             self.push_line(format!("command failed: {error}"), Tone::Error);
+            if menu_poll_response {
+                self.schedule_menu_poll_retry();
+            }
             return;
         }
         let Some(result) = message.get("result") else {
+            if menu_poll_response {
+                self.schedule_menu_poll_retry();
+            }
             return;
         };
         if let Some(commands) = result.get("commands").and_then(Value::as_array) {
@@ -4131,9 +4150,18 @@ impl App {
         }
         if let Some(actions) = result.get("actions").and_then(Value::as_array) {
             for action in actions {
-                self.perform_client_action(action);
+                if menu_poll_response {
+                    self.perform_client_action_with_menu_state(action, true);
+                } else {
+                    self.perform_client_action(action);
+                }
+            }
+            if menu_poll_response {
+                self.arm_menu_live_for_current();
             }
             self.refresh_commands();
+        } else if menu_poll_response {
+            self.arm_menu_live_for_current();
         }
     }
 
@@ -4146,6 +4174,10 @@ impl App {
     }
 
     fn perform_client_action(&mut self, action: &Value) {
+        self.perform_client_action_with_menu_state(action, false);
+    }
+
+    fn perform_client_action_with_menu_state(&mut self, action: &Value, preserve_menu_state: bool) {
         match action.get("type").and_then(Value::as_str) {
             Some("exit") => self.should_exit = true,
             Some("print") => {
@@ -4154,10 +4186,21 @@ impl App {
                 }
             }
             Some("menu") => {
+                if preserve_menu_state && self.command_menu.is_none() {
+                    // A poll can already be in flight when the user closes or
+                    // switches away from the menu. Its late response must not
+                    // resurrect a menu the user dismissed.
+                    return;
+                }
                 if let Some(menu) = action.get("menu").cloned() {
                     self.command_menu = Some(menu);
-                    self.menu_index = 0;
-                    self.menu_filter.clear();
+                    if preserve_menu_state {
+                        self.clamp_menu_index_to_filtered_count();
+                    } else {
+                        self.menu_index = 0;
+                        self.menu_filter.clear();
+                    }
+                    self.arm_menu_live_for_current();
                 }
             }
             Some("open-url") => {
@@ -4264,6 +4307,158 @@ impl App {
         self.filtered_menu_items().len()
     }
 
+    pub fn clamp_menu_index_to_filtered_count(&mut self) {
+        let count = self.menu_item_count();
+        self.menu_index = if count == 0 {
+            0
+        } else {
+            self.menu_index.min(count.saturating_sub(1))
+        };
+    }
+
+    pub fn parse_menu_provider(command: &str) -> Option<String> {
+        let provider = command.trim().strip_prefix("model #")?.trim();
+        (!provider.is_empty()).then(|| provider.to_string())
+    }
+
+    fn parse_reload_provider(command: &str) -> Option<String> {
+        let provider = command.trim().strip_prefix("model reload")?.trim();
+        (!provider.is_empty()).then(|| provider.to_string())
+    }
+
+    pub fn model_reload_command(provider: &str) -> String {
+        format!("model reload {}", provider.trim())
+    }
+
+    fn active_menu_tab_command(&self) -> Option<String> {
+        let menu = self.command_menu.as_ref()?;
+        if let Some(tabs) = menu.get("tabs").and_then(Value::as_array) {
+            if !tabs.is_empty() {
+                let active = tabs
+                    .iter()
+                    .position(|tab| tab.get("active").and_then(Value::as_bool) == Some(true))
+                    .unwrap_or(0);
+                if let Some(command) = tabs
+                    .get(active)
+                    .and_then(|tab| tab.get("command"))
+                    .and_then(Value::as_str)
+                {
+                    return Some(command.to_string());
+                }
+            }
+        }
+        // A single-provider menu omits tabs; derive its provider from the reload row
+        // so `r` and live polling still work.
+        let items = menu.get("items").and_then(Value::as_array)?;
+        for item in items {
+            if let Some(command) = item.get("command").and_then(Value::as_str) {
+                if let Some(provider) = Self::parse_reload_provider(command) {
+                    return Some(format!("model #{provider}"));
+                }
+            }
+        }
+        None
+    }
+
+    pub fn reload_active_menu_provider(&mut self) {
+        let Some(command) = self.active_menu_tab_command() else {
+            return;
+        };
+        let Some(provider) = Self::parse_menu_provider(&command) else {
+            return;
+        };
+        self.run_command_silent(&Self::model_reload_command(&provider));
+    }
+
+    pub fn menu_is_live(&self) -> bool {
+        self.command_menu
+            .as_ref()
+            .is_some_and(|menu| menu.get("live").and_then(Value::as_object).is_some())
+    }
+
+    pub fn menu_has_loading_item(&self) -> bool {
+        self.command_menu
+            .as_ref()
+            .and_then(|menu| menu.get("items").and_then(Value::as_array))
+            .is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|item| item.get("loading").and_then(Value::as_bool) == Some(true))
+            })
+    }
+
+    pub fn menu_animation_active(&self) -> bool {
+        self.menu_is_live() || self.menu_has_loading_item()
+    }
+
+    pub fn menu_poll_interval_ms(menu: &Value) -> u64 {
+        let Some(live) = menu.get("live").and_then(Value::as_object) else {
+            return 1_000;
+        };
+        live.get("pollMs")
+            .and_then(|value| {
+                value
+                    .as_u64()
+                    .or_else(|| value.as_f64().map(|ms| ms.max(0.0) as u64))
+            })
+            .unwrap_or(1_000)
+    }
+
+    pub fn arm_menu_live(&mut self, menu: &Value) {
+        if menu.get("live").and_then(Value::as_object).is_some() {
+            self.menu_poll_ms = Self::menu_poll_interval_ms(menu);
+            self.menu_live_deadline =
+                Some(Instant::now() + Duration::from_millis(self.menu_poll_ms));
+        } else {
+            self.menu_live_deadline = None;
+        }
+    }
+
+    fn arm_menu_live_for_current(&mut self) {
+        if let Some(menu) = self.command_menu.clone() {
+            self.arm_menu_live(&menu);
+        }
+    }
+
+    fn schedule_menu_poll_retry(&mut self) {
+        if self.menu_is_live() {
+            self.menu_live_deadline =
+                Some(Instant::now() + Duration::from_millis(self.menu_poll_ms));
+        }
+    }
+
+    /// Run the active tab command when a live menu's deadline is due.
+    ///
+    /// Returns true when a poll RPC was started. The response is tagged so its
+    /// menu replacement preserves filter/selection state.
+    pub fn poll_due_live_menu(&mut self, now: Instant) -> bool {
+        if !self.menu_is_live() || !self.pending_commands.is_empty() {
+            return false;
+        }
+        let Some(deadline) = self.menu_live_deadline else {
+            return false;
+        };
+        if now < deadline {
+            return false;
+        }
+        let Some(command) = self.active_menu_tab_command() else {
+            self.menu_live_deadline = None;
+            return false;
+        };
+        let Some(id) = self.run_command(&command, false) else {
+            self.menu_live_deadline = None;
+            return false;
+        };
+        self.menu_poll_request_ids.insert(id);
+        self.menu_live_deadline = None;
+        true
+    }
+
+    pub fn close_command_menu(&mut self) {
+        self.command_menu = None;
+        self.menu_live_deadline = None;
+    }
+
     pub fn run_menu_tab(&mut self, next: bool) {
         let Some(menu) = self.command_menu.clone() else {
             return;
@@ -4286,6 +4481,7 @@ impl App {
         if let Some(command) = tabs[index].get("command").and_then(Value::as_str) {
             let command = command.to_string();
             self.command_menu = None;
+            self.menu_live_deadline = None;
             self.run_command_silent(&command);
         }
     }
@@ -4303,6 +4499,7 @@ impl App {
         if let Some(command) = item.get("command").and_then(Value::as_str) {
             let command = command.to_string();
             self.command_menu = None;
+            self.menu_live_deadline = None;
             self.menu_filter.clear();
             self.run_command_silent(&command);
         }
@@ -6049,5 +6246,210 @@ mod tasks_tests {
             ..running.clone()
         };
         assert_eq!(done.elapsed_ms(100_000), 8_000);
+    }
+}
+
+#[cfg(test)]
+mod menu_live_tests {
+    use super::*;
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct SharedWriter(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for SharedWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("writer lock").write(buf)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn app_with_writer() -> (App, SharedWriter) {
+        let writer = SharedWriter::default();
+        let app = App::new("/tmp".to_string(), writer.clone(), json!({}));
+        (app, writer)
+    }
+
+    #[test]
+    fn parses_provider_from_active_tab_command() {
+        assert_eq!(
+            App::parse_menu_provider("model #alpha"),
+            Some("alpha".to_string())
+        );
+        assert_eq!(
+            App::parse_menu_provider("  model #beta  "),
+            Some("beta".to_string())
+        );
+        assert_eq!(
+            App::parse_menu_provider("model # alpha"),
+            Some("alpha".to_string())
+        );
+        assert_eq!(App::parse_menu_provider("model #"), None);
+        assert_eq!(App::parse_menu_provider("model reload alpha"), None);
+        assert_eq!(App::model_reload_command("alpha"), "model reload alpha");
+        assert_eq!(App::model_reload_command("  alpha  "), "model reload alpha");
+    }
+
+    #[test]
+    fn reads_live_poll_interval_with_default() {
+        assert_eq!(
+            App::menu_poll_interval_ms(&json!({"live": {"pollMs": 250}})),
+            250
+        );
+        assert_eq!(App::menu_poll_interval_ms(&json!({"live": {}})), 1_000);
+        assert_eq!(App::menu_poll_interval_ms(&json!({})), 1_000);
+    }
+
+    #[test]
+    fn reload_active_menu_provider_sends_model_reload_args() {
+        let (mut app, writer) = app_with_writer();
+        app.session_id = "session-1".to_string();
+        app.command_menu = Some(json!({
+            "tabs": [{"label": "Alpha", "command": "model #alpha", "active": true}]
+        }));
+
+        app.reload_active_menu_provider();
+
+        assert_eq!(app.pending_commands.len(), 1);
+        assert!(app.menu_poll_request_ids.is_empty());
+        let frames = writer.0.lock().expect("writer lock");
+        let frame: Value = serde_json::from_slice(frames.trim_ascii()).expect("rpc frame");
+        assert_eq!(frame["method"], "command.run");
+        assert_eq!(frame["params"]["name"], "model");
+        assert_eq!(frame["params"]["args"], "reload alpha");
+    }
+
+    #[test]
+    fn reload_without_provider_is_a_noop() {
+        let (mut app, writer) = app_with_writer();
+        app.session_id = "session-1".to_string();
+        app.command_menu = Some(json!({
+            "tabs": [{"label": "Alpha", "command": "plain command", "active": true}]
+        }));
+
+        app.reload_active_menu_provider();
+
+        assert!(app.pending_commands.is_empty());
+        assert!(writer.0.lock().expect("writer lock").is_empty());
+    }
+
+    #[test]
+    fn reload_and_poll_fall_back_to_reload_row_without_tabs() {
+        let (mut app, writer) = app_with_writer();
+        app.session_id = "session-1".to_string();
+        app.command_menu = Some(json!({
+            "live": {"pollMs": 500},
+            "items": [
+                {"label": "[p] m1", "command": "model p/m1"},
+                {"label": "↻ Reload p", "command": "model reload p"}
+            ]
+        }));
+
+        // The active tab command is derived as `model #p` for polling.
+        assert_eq!(app.active_menu_tab_command().as_deref(), Some("model #p"));
+
+        app.reload_active_menu_provider();
+        let frames = writer.0.lock().expect("writer lock");
+        let frame: Value = serde_json::from_slice(frames.trim_ascii()).expect("rpc frame");
+        assert_eq!(frame["params"]["args"], "reload p");
+    }
+
+    #[test]
+    fn poll_due_respects_deadline_and_pending_commands() {
+        let mut app = App::new("/tmp".to_string(), Vec::new(), json!({}));
+        app.command_menu = Some(json!({"live": {"pollMs": 1000}}));
+        app.menu_live_deadline = Some(Instant::now() + Duration::from_secs(10));
+        assert!(!app.poll_due_live_menu(Instant::now()));
+        assert!(app.pending_commands.is_empty());
+
+        app.menu_live_deadline = Some(Instant::now() - Duration::from_secs(1));
+        app.pending_commands.insert(999);
+        let deadline = app.menu_live_deadline;
+        assert!(!app.poll_due_live_menu(Instant::now()));
+        assert_eq!(app.menu_live_deadline, deadline);
+    }
+
+    #[test]
+    fn poll_response_preserves_filter_and_clamps_selection() {
+        let mut app = App::new("/tmp".to_string(), Vec::new(), json!({}));
+        app.session_id = "session-1".to_string();
+        app.command_menu = Some(json!({
+            "live": {"pollMs": 1000},
+            "tabs": [{"command": "model #alpha", "active": true}],
+            "items": [{"label": "alpha one"}]
+        }));
+        app.menu_filter = "alp".to_string();
+        app.menu_index = 5;
+        app.menu_live_deadline = Some(Instant::now() - Duration::from_secs(1));
+
+        assert!(app.poll_due_live_menu(Instant::now()));
+        let poll_id = *app
+            .menu_poll_request_ids
+            .iter()
+            .next()
+            .expect("poll request tagged");
+
+        app.handle_server_message(json!({
+            "id": poll_id,
+            "result": {"actions": [{
+                "type": "menu",
+                "menu": {
+                    "live": {"pollMs": 250},
+                    "tabs": [{"command": "model #alpha", "active": true}],
+                    "items": [
+                        {"label": "alpha new"},
+                        {"label": "alpha other"}
+                    ]
+                }
+            }]}
+        }));
+
+        assert_eq!(app.menu_filter, "alp");
+        assert_eq!(app.menu_index, 1);
+        assert_eq!(app.menu_poll_ms, 250);
+        assert!(app.menu_live_deadline.is_some());
+        assert!(!app.menu_poll_request_ids.contains(&poll_id));
+    }
+
+    #[test]
+    fn stale_poll_response_does_not_reopen_closed_menu() {
+        let mut app = App::new("/tmp".to_string(), Vec::new(), json!({}));
+        app.session_id = "session-1".to_string();
+        app.command_menu = Some(json!({
+            "live": {"pollMs": 1000},
+            "tabs": [{"command": "model #alpha", "active": true}],
+            "items": [{"label": "alpha one"}]
+        }));
+        app.menu_live_deadline = Some(Instant::now() - Duration::from_secs(1));
+        assert!(app.poll_due_live_menu(Instant::now()));
+        let poll_id = *app.menu_poll_request_ids.iter().next().unwrap();
+
+        app.close_command_menu();
+        app.handle_server_message(json!({
+            "id": poll_id,
+            "result": {"actions": [{"type": "menu", "menu": {"items": []}}]}
+        }));
+
+        assert!(app.command_menu.is_none());
+    }
+
+    #[test]
+    fn user_menu_action_resets_filter_and_selection() {
+        let mut app = App::new("/tmp".to_string(), Vec::new(), json!({}));
+        app.menu_filter = "alp".to_string();
+        app.menu_index = 4;
+
+        app.perform_client_action(&json!({
+            "type": "menu",
+            "menu": {"items": [{"label": "new"}]}
+        }));
+
+        assert!(app.menu_filter.is_empty());
+        assert_eq!(app.menu_index, 0);
+        assert!(app.menu_live_deadline.is_none());
     }
 }

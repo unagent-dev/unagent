@@ -1,7 +1,19 @@
+import * as http from 'node:http';
 import { EnvHttpProxyAgent, setGlobalDispatcher } from 'undici';
 import type { ResolvedNetworkProxy } from './network-proxy.ts';
 
 let applied = false;
+
+/**
+ * Node's own `fetch` ignores a dispatcher set by the installed undici when their
+ * major versions are too far apart (Node 26), and requests then silently bypass
+ * the proxy. Newer Node versions can read the proxy environment themselves.
+ */
+const routeGlobalFetch = (): void => {
+  const { setGlobalProxyFromEnv } = http as { setGlobalProxyFromEnv?: () => unknown };
+  if (setGlobalProxyFromEnv !== undefined) setGlobalProxyFromEnv();
+  else setGlobalDispatcher(new EnvHttpProxyAgent());
+};
 
 /**
  * Apply the resolved proxy to Node's global fetch/undici dispatcher and the
@@ -21,5 +33,5 @@ export const applyNetworkProxy = (resolved: ResolvedNetworkProxy): void => {
   process.env.NO_PROXY = noProxy;
   process.env.no_proxy = noProxy;
 
-  setGlobalDispatcher(new EnvHttpProxyAgent());
+  routeGlobalFetch();
 };

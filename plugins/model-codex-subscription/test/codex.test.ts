@@ -2,10 +2,11 @@ import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { asCallId, type ModelEvent } from '@unagent/contracts';
+import { asCallId, asSessionId, type ModelEvent, type ModelRequest } from '@unagent/contracts';
 
 import { accountIdFromToken, defaultCodexAuthPath, refreshCodexToken, resolveCodexAuth } from '../src/codex-auth.ts';
 import { buildCodexBody } from '../src/codex-messages.ts';
+import { CodexSubscriptionProvider } from '../src/provider.ts';
 import { createCodexStreamState, mapCodexEvent, closingEvents } from '../src/codex-sse.ts';
 
 const dirs: string[] = [];
@@ -58,6 +59,7 @@ describe('codex messages', () => {
   it('maps history and tools to Responses items', () => {
     const body = buildCodexBody({
       system: 'sys',
+      sessionId: asSessionId('session-cache-1'),
       messages: [
         { role: 'user', content: 'hi' },
         { role: 'assistant', content: '', toolCalls: [{ id: asCallId('c1'), name: 'shell', args: { command: 'ls' } }] },
@@ -68,9 +70,19 @@ describe('codex messages', () => {
     expect(body.instructions).toBe('sys');
     expect(body.store).toBe(false);
     expect(body.stream).toBe(true);
+    expect(body.prompt_cache_key).toBe('session-cache-1');
     expect(body.reasoning).toEqual({ summary: 'auto' });
     expect((body.input as Array<{ type: string }>).map((i) => i.type)).toEqual(['message', 'function_call', 'function_call_output']);
     expect((body.tools as unknown[]).length).toBe(1);
+  });
+
+  it('does not send a cache key for synthetic requests without a session', () => {
+    const body = buildCodexBody({
+      system: 'sys',
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [],
+    }, { model: 'demo-1.2' });
+    expect(body).not.toHaveProperty('prompt_cache_key');
   });
 
   it('keeps the selected effort alongside requested reasoning summaries', () => {
@@ -102,6 +114,26 @@ describe('codex sse mapping', () => {
     expect(all.some((e) => e.type === 'usage')).toBe(true);
     expect(all[all.length - 1]).toMatchObject({ type: 'finish', reason: 'tool_use' });
   });
+  it('preserves an explicit zero cache read so the hit-rate denominator includes the request', () => {
+    const state = createCodexStreamState();
+    mapCodexEvent({
+      type: 'response.completed',
+      response: { status: 'completed', usage: { input_tokens: 2048, output_tokens: 20, input_tokens_details: { cached_tokens: 0 } } },
+    }, state);
+    const usage = closingEvents(state).find((event) => event.type === 'usage');
+    expect(usage).toMatchObject({ type: 'usage', input: 2048, output: 20, cached: 0 });
+  });
+
+  it('omits cache reporting when the provider does not return cache details', () => {
+    const state = createCodexStreamState();
+    mapCodexEvent({
+      type: 'response.completed',
+      response: { status: 'completed', usage: { input_tokens: 2048, output_tokens: 20 } },
+    }, state);
+    const usage = closingEvents(state).find((event) => event.type === 'usage');
+    expect(usage).toEqual({ type: 'usage', input: 2048, output: 20 });
+  });
+
   it('correlates argument deltas by item id while emitting the kernel call id', () => {
     const state = createCodexStreamState();
     const events: ModelEvent[] = [];
@@ -137,5 +169,49 @@ describe('codex sse mapping', () => {
     mapCodexEvent({ type: 'response.completed', response: { status: 'completed', usage: { input_tokens: 1, output_tokens: 1 } } }, state);
     const close = closingEvents(state);
     expect(close[close.length - 1]).toMatchObject({ type: 'finish', reason: 'stop' });
+  });
+});
+
+describe('codex provider cache routing', () => {
+  it('sends the same session cache key and routing headers across requests', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'codex-cache-'));
+    dirs.push(dir);
+    const authFile = join(dir, 'auth.json');
+    const token = jwt({
+      exp: Math.floor(Date.now() / 1000) + 3600,
+      'https://api.openai.com/auth': { chatgpt_account_id: 'acct-1' },
+    });
+    await writeFile(authFile, JSON.stringify({ tokens: { access_token: token, refresh_token: 'r', account_id: 'acct-1' } }));
+    const sse = `data: ${JSON.stringify({
+      type: 'response.completed',
+      response: { status: 'completed', usage: { input_tokens: 2048, output_tokens: 12, input_tokens_details: { cached_tokens: 0 } } },
+    })}\n\n`;
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+    const provider = new CodexSubscriptionProvider({
+      model: 'gpt-test',
+      baseUrl: 'https://codex.example',
+      authFile,
+      persistAuth: false,
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+    const request: ModelRequest = {
+      system: 'sys',
+      sessionId: asSessionId('stable-session'),
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [],
+    };
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const events: ModelEvent[] = [];
+      for await (const event of provider.stream(request, new AbortController().signal)) events.push(event);
+      expect(events.some((event) => event.type === 'usage' && event.cached === 0)).toBe(true);
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    for (const call of fetchMock.mock.calls) {
+      const init = call[1] as RequestInit;
+      const headers = new Headers(init.headers);
+      expect(headers.get('session-id')).toBe('stable-session');
+      expect(headers.get('thread-id')).toBe('stable-session');
+      expect(JSON.parse(String(init.body)).prompt_cache_key).toBe('stable-session');
+    }
   });
 });

@@ -1,5 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk';
 import type { FinishReason, JsonValue, ModelEvent, ModelProvider, ModelRequest } from '@unagent/contracts';
+import { toModelError } from './errors.ts';
 import { PROVIDER, toJson, toMessages, toTools } from './mapping.ts';
 
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
@@ -56,6 +57,8 @@ export class AnthropicProvider implements ModelProvider {
     this.reasoning = options.effort ?? 'default';
     this.serverTools = options.webSearchMaxUses > 0 ? [WEB_SEARCH] : [];
     this.client = options.client ?? new Anthropic({
+      // The kernel retries, visibly and for every provider; two layers would multiply the attempts.
+      maxRetries: 0,
       ...(options.apiKey === undefined ? {} : { apiKey: options.apiKey }),
       ...(options.baseUrl === undefined ? {} : { baseURL: options.baseUrl }),
     });
@@ -92,13 +95,19 @@ export class AnthropicProvider implements ModelProvider {
   }
 
   async *stream(request: ModelRequest, signal: AbortSignal): AsyncIterable<ModelEvent> {
-    const stream = this.client.beta.messages.stream(this.body(request), { signal });
-    for await (const event of stream) {
-      if (event.type !== 'content_block_delta') continue;
-      if (event.delta.type === 'text_delta') yield { type: 'text.delta', text: event.delta.text };
-      else if (event.delta.type === 'thinking_delta' && event.delta.thinking !== '') yield { type: 'reasoning.delta', text: event.delta.thinking };
+    let message: Anthropic.Beta.Messages.BetaMessage;
+    try {
+      const stream = this.client.beta.messages.stream(this.body(request), { signal });
+      for await (const event of stream) {
+        if (event.type !== 'content_block_delta') continue;
+        if (event.delta.type === 'text_delta') yield { type: 'text.delta', text: event.delta.text };
+        else if (event.delta.type === 'thinking_delta' && event.delta.thinking !== '') yield { type: 'reasoning.delta', text: event.delta.thinking };
+      }
+      message = await stream.finalMessage();
+    } catch (error) {
+      throw toModelError(error);
     }
-    yield* this.finish(await stream.finalMessage());
+    yield* this.finish(message);
   }
 
   private *finish(message: Anthropic.Beta.Messages.BetaMessage): Generator<ModelEvent> {

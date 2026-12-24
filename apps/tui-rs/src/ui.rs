@@ -15,6 +15,8 @@ use crate::model::{
 };
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const MENU_WINDOW: usize = 8;
+const MENU_MAX_STATUS_LINES: usize = 3;
 const COMPOSER_BG: Color = Color::Rgb(30, 41, 59);
 const USER_MESSAGE_BG: Color = Color::Rgb(30, 58, 95);
 const USER_MESSAGE_FG: Color = Color::Rgb(224, 242, 254);
@@ -90,13 +92,15 @@ fn draw_main(frame: &mut Frame, app: &mut App, area: Rect) {
     .unwrap_or(1);
     // One padding row above and below the visible editing viewport.
     let composer_height = composer_content_height + 2;
-    let command_menu_height = if app.command_menu.is_some() {
-        let desired = app.menu_item_count().clamp(3, 8) + 7;
+    let command_menu_height = if let Some(menu) = app.command_menu.as_ref() {
+        let status_rows = menu_status_lines(menu, usize::from(area.width.saturating_sub(2))).len();
+        let desired = app.menu_item_count().clamp(3, 8) + 7 + status_rows;
         let available = area
             .height
             .saturating_sub(composer_height.saturating_add(8))
-            .max(8);
-        u16::try_from(desired).unwrap_or(14).min(available)
+            .max(8)
+            .min(area.height);
+        u16::try_from(desired).unwrap_or(16).min(available)
     } else {
         0
     };
@@ -1135,6 +1139,48 @@ fn draw_slash_palette(frame: &mut Frame, app: &App, composer: Rect) {
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
+fn menu_status_lines(menu: &Value, width: usize) -> Vec<String> {
+    let Some(raw_lines) = menu.get("lines").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let width = width.max(1);
+    let mut rendered = Vec::new();
+    for raw_line in raw_lines.iter().filter_map(Value::as_str) {
+        for line in wrap_text(raw_line, width) {
+            if rendered.len() >= MENU_MAX_STATUS_LINES {
+                return rendered;
+            }
+            rendered.push(line);
+        }
+    }
+    rendered
+}
+
+fn menu_item_label_style(item: &Value, active: bool) -> Style {
+    let tone = item
+        .get("tone")
+        .and_then(Value::as_str)
+        .unwrap_or("default");
+    let tone_color = match tone {
+        "error" => Some(Color::Red),
+        "warn" => Some(Color::Yellow),
+        "ok" => Some(Color::Green),
+        "muted" => Some(Color::DarkGray),
+        _ => None,
+    };
+    let mut style = Style::default();
+    if let Some(color) = tone_color {
+        style = style.fg(color);
+    }
+    if active {
+        style = style.bg(Color::Blue).bold();
+        if tone_color.is_none() {
+            style = style.fg(Color::White);
+        }
+    }
+    style
+}
+
 fn draw_command_menu(frame: &mut Frame, app: &App, area: Rect) {
     if app.command_menu.is_none() || area.height == 0 {
         return;
@@ -1149,6 +1195,9 @@ fn draw_command_menu(frame: &mut Frame, app: &App, area: Rect) {
         .border_style(Style::default().cyan());
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    if inner.height == 0 {
+        return;
+    }
 
     let selected = app.menu_index.min(items.len().saturating_sub(1));
     let mut lines = Vec::new();
@@ -1186,43 +1235,102 @@ fn draw_command_menu(frame: &mut Frame, app: &App, area: Rect) {
         )));
     }
 
-    const MENU_WINDOW: usize = 8;
-    let menu_offset = selected.saturating_sub(MENU_WINDOW.saturating_sub(1));
-    for (index, item) in items.iter().enumerate().skip(menu_offset).take(MENU_WINDOW) {
-        let label = item.get("label").and_then(|v| v.as_str()).unwrap_or("");
-        let detail = item.get("detail").and_then(|v| v.as_str()).unwrap_or("");
-        let active = index == selected;
-        let style = if active {
-            Style::default().bg(Color::Blue).fg(Color::White).bold()
-        } else {
-            Style::default()
-        };
-        lines.push(Line::from(vec![
-            Span::styled(if active { "❯ " } else { "  " }, style),
-            Span::styled(label.to_string(), style),
-            Span::styled(format!("  {detail}"), style.dim()),
-        ]));
-        if active {
-            if let Some(preview) = item.get("preview").and_then(|v| v.as_array()) {
-                for preview_line in preview.iter().filter_map(|v| v.as_str()).take(2) {
-                    lines.push(Line::from(Span::styled(
-                        format!("   {preview_line}"),
-                        Style::default().dark_gray(),
-                    )));
+    let header_rows = lines.len();
+    // Reserve one row for the footer and one for an item/empty message before
+    // truncating status text on very short terminals.
+    let status_budget = usize::from(inner.height)
+        .saturating_sub(header_rows)
+        .saturating_sub(2);
+    let mut status_lines = menu_status_lines(&menu, inner.width as usize);
+    status_lines.truncate(status_budget.min(MENU_MAX_STATUS_LINES));
+    for status_line in status_lines {
+        lines.push(Line::from(Span::styled(
+            status_line,
+            Style::default().dark_gray(),
+        )));
+    }
+    let status_rows = lines.len() - header_rows;
+
+    let item_budget = usize::from(inner.height)
+        .saturating_sub(header_rows)
+        .saturating_sub(status_rows)
+        .saturating_sub(1);
+    let item_window = MENU_WINDOW.min(item_budget);
+    let menu_offset = selected.saturating_sub(item_window.saturating_sub(1));
+    let preview_budget = item_budget.saturating_sub(item_window);
+
+    if items.is_empty() {
+        if item_budget > 0 {
+            if let Some(empty) = menu.get("empty").and_then(|v| v.as_str()) {
+                lines.push(Line::from(Span::styled(
+                    empty,
+                    Style::default().dark_gray(),
+                )));
+            }
+        }
+    } else {
+        for (index, item) in items.iter().enumerate().skip(menu_offset).take(item_window) {
+            let label = item.get("label").and_then(|v| v.as_str()).unwrap_or("");
+            let detail = item.get("detail").and_then(|v| v.as_str()).unwrap_or("");
+            let active = index == selected;
+            let loading = item
+                .get("loading")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let prefix_style = if active {
+                Style::default().bg(Color::Blue).fg(Color::White).bold()
+            } else {
+                Style::default()
+            };
+            let label_style = menu_item_label_style(item, active);
+            let detail_style = if active {
+                prefix_style.dim()
+            } else {
+                Style::default().dim()
+            };
+            let mut row_spans = vec![Span::styled(if active { "❯ " } else { "  " }, prefix_style)];
+            if loading {
+                let spinner_style = Style::default().fg(Color::Cyan).bold();
+                let spinner_style = if active {
+                    spinner_style.bg(Color::Blue)
+                } else {
+                    spinner_style
+                };
+                row_spans.push(Span::styled(
+                    format!("{} ", SPINNER[app.tick % SPINNER.len()]),
+                    spinner_style,
+                ));
+            }
+            row_spans.push(Span::styled(label.to_string(), label_style));
+            if !detail.is_empty() {
+                row_spans.push(Span::styled(format!("  {detail}"), detail_style));
+            }
+            lines.push(Line::from(row_spans));
+
+            if active {
+                if let Some(preview) = item.get("preview").and_then(|v| v.as_array()) {
+                    let preview_count = preview
+                        .iter()
+                        .filter_map(|v| v.as_str())
+                        .take(2)
+                        .count()
+                        .min(preview_budget);
+                    for preview_line in preview
+                        .iter()
+                        .filter_map(|v| v.as_str())
+                        .take(preview_count)
+                    {
+                        lines.push(Line::from(Span::styled(
+                            format!("   {preview_line}"),
+                            Style::default().dark_gray(),
+                        )));
+                    }
                 }
             }
         }
     }
-    if items.is_empty() {
-        if let Some(empty) = menu.get("empty").and_then(|v| v.as_str()) {
-            lines.push(Line::from(Span::styled(
-                empty,
-                Style::default().dark_gray(),
-            )));
-        }
-    }
     lines.push(Line::from(Span::styled(
-        "↑/↓ choose · Enter run · ←/→ tabs · type filter · Esc close",
+        "↑↓ move · ←→ tabs · Enter select · type filter · r reload · Esc close",
         Style::default().dark_gray(),
     )));
     frame.render_widget(Paragraph::new(lines), inner);
@@ -4892,5 +5000,81 @@ mod compact_strip_tests {
             .collect();
         assert!(buffer_text.contains("Compaction complete"));
         assert!(buffer_text.contains("#16"));
+    }
+}
+
+#[cfg(test)]
+mod command_menu_tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+    use serde_json::json;
+
+    #[test]
+    fn status_lines_wrap_and_are_capped_to_three_rows() {
+        let menu = json!({"lines": ["abcdefghij", "second status"]});
+        assert_eq!(
+            menu_status_lines(&menu, 4),
+            vec!["abcd".to_string(), "efgh".to_string(), "ij".to_string()]
+        );
+    }
+
+    #[test]
+    fn renders_status_lines_loading_spinner_and_tone() {
+        let mut app = App::new("/tmp".to_string(), Vec::new(), json!({}));
+        app.tick = 0;
+        app.command_menu = Some(json!({
+            "title": "Models",
+            "lines": ["Provider refresh is running", "Second status line"],
+            "items": [
+                {"label": "Loading model", "tone": "ok", "loading": true},
+                {"label": "Broken provider", "tone": "error", "detail": "boom"}
+            ]
+        }));
+
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).expect("terminal");
+        terminal
+            .draw(|frame| draw(frame, &mut app))
+            .expect("draw command menu");
+
+        let buffer = terminal.backend().buffer();
+        let buffer_text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+        assert!(buffer_text.contains("Provider refresh is running"));
+        assert!(buffer_text.contains("Second status line"));
+        assert!(buffer_text.contains("Loading model"));
+        assert!(buffer_text.contains("Broken provider"));
+        assert!(buffer_text.contains("boom"));
+        assert!(buffer_text.contains("r reload"));
+        assert!(buffer
+            .content
+            .iter()
+            .any(|cell| { cell.symbol() == SPINNER[0] && cell.fg == Color::Cyan }));
+        assert!(buffer
+            .content
+            .iter()
+            .any(|cell| { cell.symbol() == "B" && cell.fg == Color::Red }));
+    }
+
+    #[test]
+    fn short_menu_keeps_footer_and_item_without_panic() {
+        let mut app = App::new("/tmp".to_string(), Vec::new(), json!({}));
+        app.command_menu = Some(json!({
+            "lines": ["one", "two", "three"],
+            "items": [{"label": "Alpha", "tone": "warn"}]
+        }));
+
+        let mut terminal = Terminal::new(TestBackend::new(60, 6)).expect("terminal");
+        terminal
+            .draw(|frame| draw_command_menu(frame, &app, Rect::new(0, 0, 60, 6)))
+            .expect("draw short command menu");
+
+        let buffer_text: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(buffer_text.contains("r reload"));
     }
 }

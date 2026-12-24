@@ -1,3 +1,5 @@
+import { asModelNetwork } from '@unagent/contracts';
+
 /** Yield SSE `data:` payloads while tolerating CRLF, multi-line data and chunk boundaries. */
 export async function* readSseData(body: ReadableStream<Uint8Array>, signal: AbortSignal): AsyncIterable<string> {
   const reader = body.getReader();
@@ -8,7 +10,7 @@ export async function* readSseData(body: ReadableStream<Uint8Array>, signal: Abo
   signal.addEventListener('abort', onAbort, { once: true });
   try {
     for (;;) {
-      const { value, done } = await reader.read();
+      const { value, done } = await asModelNetwork(reader.read());
       buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
       let newline = buffer.search(/\r?\n/);
       while (newline >= 0) {

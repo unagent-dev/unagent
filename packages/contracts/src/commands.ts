@@ -1,6 +1,6 @@
 import type { SessionApprovalPolicy } from './approval.ts';
 import type { CompactProgress } from './context.ts';
-import type { ModelChoice } from './model-directory.ts';
+import type { ModelChoice, ModelProviderStatus } from './model-directory.ts';
 import type { InputMode, SessionEvent } from './events.ts';
 import type { Disposer, JsonValue, SessionId } from './ids.ts';
 
@@ -37,6 +37,12 @@ export interface MenuView {
   empty?: string;
   /** Run on Left or Backspace with an empty filter; Esc closes the menu. */
   back?: string;
+  /**
+   * When set, a client may re-run the active tab command on a timer while the
+   * menu is open so background discovery can replace loading rows with results.
+   * `pollMs` defaults to 1000. The daemon omits this once every provider settled.
+   */
+  live?: { pollMs?: number };
 }
 
 export interface MenuItem {
@@ -47,6 +53,10 @@ export interface MenuItem {
   preview?: string[];
   /** Omitted for an item that only shows information. */
   command?: string;
+  /** Visual tone for status rows (loading/error/ok). Defaults to normal. */
+  tone?: 'default' | 'muted' | 'ok' | 'warn' | 'error';
+  /** Show an animated spinner before the label (used for in-flight providers). */
+  loading?: boolean;
 }
 
 /**
@@ -71,6 +81,12 @@ export interface SessionHandle {
   models(): readonly ModelChoice[];
   /** Re-runs model discovery before opening `/model`; failures preserve the last good list. */
   refreshModels(): Promise<void>;
+  /** Rebuilds the model list from the latest cached discovery snapshot and kicks off background fetch. */
+  syncModels?(): Promise<void>;
+  /** Per-provider discovery status for loading/error rows in `/model`. */
+  modelProviderStatuses?(): Promise<readonly ModelProviderStatus[]>;
+  /** Force-refreshes one provider/tab (manual reload) and returns its settled status. */
+  refreshModelProvider?(name: string): Promise<ModelProviderStatus>;
   /** The name of the model this session runs now: the one it switched to, or the profile's. */
   model(): string;
   /**

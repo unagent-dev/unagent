@@ -1,4 +1,4 @@
-import type { JsonSchema, JsonValue } from './ids.ts';
+import type { JsonSchema, JsonValue, SessionId } from './ids.ts';
 import type { ChatMessage } from './messages.ts';
 
 export interface ToolSpec {
@@ -11,6 +11,12 @@ export interface ModelRequest {
   system: string;
   messages: ChatMessage[];
   tools: ToolSpec[];
+  /**
+   * Stable identity of the owning session across turns and resume. Providers
+   * that support session-affine prompt caching may use it as the cache key and
+   * routing header; absent for synthetic requests that have no session.
+   */
+  sessionId?: SessionId;
   /**
    * Provider-run tools (`ModelProvider.serverTools`) the kernel allows for this request:
    * not denied for the session and not shadowed by a client tool of the same name.

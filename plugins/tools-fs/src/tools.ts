@@ -255,9 +255,31 @@ export const grepTool: ToolDefinition = {
   },
   annotations: { readOnly: true },
   execute: guarded(async (input, ctx) => {
-    const regex = new RegExp(field<string>(input, 'pattern'));
+    const pattern = field<string>(input, 'pattern');
+    const regex = new RegExp(pattern);
+    const glob = field<string | undefined>(input, 'glob');
     const matches: string[] = [];
-    const files = await ctx.fs.glob(field<string | undefined>(input, 'glob') ?? '**/*');
+    // Native ripgrep path (bundled/system). Returns null when rg is missing or
+    // cannot evaluate the pattern; the dependency-free batched scan below keeps
+    // working (and shares the same output/limit semantics).
+    if (ctx.fs.grep) {
+      let native: { path: string; line: number; text: string }[] | null;
+      try {
+        native = await ctx.fs.grep({ pattern, glob, maxMatches: MAX_GREP_MATCHES, signal: ctx.signal });
+      } catch {
+        native = null;
+      }
+      if (native !== null) {
+        for (const match of native) {
+          if (matches.length >= MAX_GREP_MATCHES) break;
+          const at = match.text.search(regex);
+          if (at >= 0) matches.push(`${match.path}:${match.line}: ${grepExcerpt(match.text, at)}`);
+        }
+        return ok(matches.length === 0 ? 'no matches' : matches.join('\n'));
+      }
+    }
+
+    const files = await ctx.fs.glob(glob ?? '**/*');
     for (let start = 0; start < files.length; start += GREP_READS) {
       if (ctx.signal.aborted || matches.length >= MAX_GREP_MATCHES) break;
       const batch = files.slice(start, start + GREP_READS);
