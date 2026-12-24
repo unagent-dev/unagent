@@ -5,7 +5,10 @@ import { gitIgnoreFor } from './git-ignore.ts';
 import { walkGlob } from './glob.ts';
 import { isInside, resolveInside, resolveInsideAny, resolveUnconfined } from './boundary.ts';
 import { localShell } from './shell.ts';
+import type { BackgroundTableOptions } from './background.ts';
 import { DEFAULT_SANDBOX, type SandboxConfig } from './sandbox.ts';
+
+export type LocalWorkspaceOptions = BackgroundTableOptions;
 
 const IGNORED_DIRS = new Set(['node_modules', '.git']);
 const isIgnored = (path: string): boolean => path.split(/[\\/]/).some((segment) => IGNORED_DIRS.has(segment));
@@ -101,7 +104,10 @@ const localFs = (root: string, readRoots: readonly string[] = [], options: { con
 };
 
 /** File access confined to the session cwd; shell commands run in the OS sandbox configured by `sandbox`. */
-export const createLocalWorkspace = (sandbox: SandboxConfig = DEFAULT_SANDBOX): WorkspaceProvider => ({
+export const createLocalWorkspace = (
+  sandbox: SandboxConfig = DEFAULT_SANDBOX,
+  backgroundOptions: LocalWorkspaceOptions = {},
+): WorkspaceProvider => ({
   contract: 'workspace@1',
   async open(cwd, options) {
     const root = await realpath(cwd).catch((cause: unknown) => {
@@ -113,7 +119,7 @@ export const createLocalWorkspace = (sandbox: SandboxConfig = DEFAULT_SANDBOX): 
     const realReadRoots = await Promise.all(
       readRoots.map(async (dir) => (await realpath(dir).catch(() => null)) ?? dir),
     );
-    return { root, fs: localFs(root, realReadRoots), fullFs: localFs(root, [], { confined: false }), shell: localShell(root, sandbox) };
+    return { root, fs: localFs(root, realReadRoots), fullFs: localFs(root, [], { confined: false }), shell: localShell(root, sandbox, backgroundOptions) };
   },
 });
 

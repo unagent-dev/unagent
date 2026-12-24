@@ -1,5 +1,7 @@
 import { configObject, definePlugin, HarnessError } from '@unagent/contracts';
-import { createLocalWorkspace } from './local.ts';
+import { createLocalWorkspace, type LocalWorkspaceOptions } from './local.ts';
+import { DEFAULT_MAX_BACKGROUND_PROCESSES } from './background.ts';
+import { ProcessTaskJournal } from './task-journal.ts';
 import { DEFAULT_SANDBOX, type SandboxConfig } from './sandbox.ts';
 
 export { isInside, resolveInside } from './boundary.ts';
@@ -12,6 +14,8 @@ export interface WorkspaceLocalConfig {
   mode: 'auto' | 'off';
   network: boolean;
   writable: string[];
+  taskDir?: string;
+  maxBackgroundProcesses?: number;
 }
 
 /**
@@ -35,7 +39,14 @@ export const workspaceLocal = definePlugin<WorkspaceLocalConfig>({
     const writable = Array.isArray(config.writable)
       ? config.writable.filter((entry): entry is string => typeof entry === 'string')
       : [];
-    return { mode, network, writable };
+    const taskDir = typeof config.taskDir === 'string' && config.taskDir !== '' ? config.taskDir : undefined;
+    const maxBackgroundProcesses = config.maxBackgroundProcesses === undefined
+      ? DEFAULT_MAX_BACKGROUND_PROCESSES
+      : config.maxBackgroundProcesses;
+    if (typeof maxBackgroundProcesses !== 'number' || !Number.isInteger(maxBackgroundProcesses) || maxBackgroundProcesses < 1 || maxBackgroundProcesses > 10_000) {
+      throw new HarnessError('config_invalid', 'workspace-local: "maxBackgroundProcesses" must be an integer from 1 to 10000');
+    }
+    return { mode, network, writable, ...(taskDir === undefined ? {} : { taskDir }), maxBackgroundProcesses };
   },
   apply(ctx, config) {
     const sandbox: SandboxConfig = {
@@ -44,6 +55,12 @@ export const workspaceLocal = definePlugin<WorkspaceLocalConfig>({
       network: config.network,
       writable: config.writable,
     };
-    ctx.provide('workspace', createLocalWorkspace(sandbox));
+    const journal = config.taskDir === undefined ? undefined : new ProcessTaskJournal(config.taskDir);
+    const options: LocalWorkspaceOptions = {
+      ...(journal === undefined ? {} : { journal }),
+      ...(config.taskDir === undefined ? {} : { logDir: `${config.taskDir}/logs` }),
+      maxTasks: config.maxBackgroundProcesses,
+    };
+    ctx.provide('workspace', createLocalWorkspace(sandbox, options));
   },
 });

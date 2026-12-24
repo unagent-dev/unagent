@@ -1,4 +1,4 @@
-import type { ImageAttachment, InputId, InputSource, SessionEvent } from '@unagent/contracts';
+import type { BackgroundTaskNotification, ImageAttachment, InputId, InputSource, SessionEvent } from '@unagent/contracts';
 import { newInputId } from '../ids.ts';
 import type { EventLog } from '../log/event-log.ts';
 
@@ -74,6 +74,23 @@ export interface SteerHost {
   enqueue: (inputIds: InputId[]) => void;
 }
 
+/** Share the delivery boundary, not the authority or the user-steer envelope. */
+const routeAccepted = (host: SteerHost, inputId: InputId): SteerResult => {
+  if (host.isTurnActive()) {
+    host.steers.push(inputId);
+    return { inputId, disposition: 'pending' };
+  }
+  host.enqueue([inputId]);
+  return { inputId, disposition: 'queued' };
+};
+
+export const acceptTaskNotification = async (host: SteerHost, notification: BackgroundTaskNotification, text: string): Promise<void> => {
+  host.assertOpen();
+  const inputId = newInputId();
+  await host.log.append({ type: 'input/accepted', inputId, text, source: 'peer', intent: 'notification', notification });
+  routeAccepted(host, inputId);
+};
+
 /**
  * Records a steer input durably (the `input/accepted` event is the idempotency
  * index) and routes it to the next-step queue when a turn is active, otherwise
@@ -105,10 +122,5 @@ export const acceptSteer = async (
     ...(options.clientMessageId === undefined ? {} : { clientMessageId: options.clientMessageId }),
     ...(options.attachments === undefined || options.attachments.length === 0 ? {} : { attachments: options.attachments }),
   });
-  if (host.isTurnActive()) {
-    host.steers.push(inputId);
-    return { inputId, disposition: 'pending' };
-  }
-  host.enqueue([inputId]);
-  return { inputId, disposition: 'queued' };
+  return routeAccepted(host, inputId);
 };

@@ -1,4 +1,4 @@
-import { HarnessError, type CallId, type ImageAttachment, type InputId, type JsonSchema, type JsonValue, type InputMode, type InputSource, type ModelChoice, type ModelDirectory, type SessionApprovalPolicy, type SessionHostOptions, type SpawnHandle, type SessionId, type SessionInfo, type Workspace } from '@unagent/contracts';
+import { HarnessError, type BackgroundTaskNotification, type CallId, type ImageAttachment, type InputId, type JsonSchema, type JsonValue, type InputMode, type InputSource, type ModelChoice, type ModelDirectory, type ProcessTaskInfo, type SessionApprovalPolicy, type SessionHostOptions, type SpawnHandle, type SessionId, type SessionInfo, type Workspace } from '@unagent/contracts';
 import { runEmit } from '../host/hooks.ts';
 import type { PluginEventRegistry } from '../host/profile-check.ts';
 import type { Scope } from '../host/scope.ts';
@@ -12,11 +12,13 @@ import { latestPolicy, normalizePolicy, sessionApprovalInfo } from '../tools/ses
 import { isWorkflowTurn } from '../scripts/workflow.ts';
 import { runTurn } from './turn.ts';
 import { resolveTurnOutputSchema } from './structured-output.ts';
-import { ModelSwitcher } from './model-switch.ts';
+import type { SessionGrantBroker } from '../tools/session-grants.ts';
+import { createModelSwitcher, createSharedGrants } from './session-init.ts';
+import type { ModelSwitcher } from './model-switch.ts';
 import { initialPresentation } from './directory.ts';
 import type { PreparedCatalog } from './catalog.ts';
 import { DEFAULT_SESSION_CONFIG, type SessionConfig } from './config.ts';
-import { SteerQueue, acceptSteer, type SteerResult } from './steer-inbox.ts';
+import { SteerQueue, acceptSteer, acceptTaskNotification, type SteerResult } from './steer-inbox.ts';
 
 export { DEFAULT_SESSION_CONFIG };
 export type { SessionConfig };
@@ -51,6 +53,10 @@ export interface SessionInit {
   models?: ModelDirectory;
   /** The subagent catalog this session's delegation tools resolve against. */
   catalog: PreparedCatalog;
+  /** Shared root-team approval grants. */
+  grantBroker?: SessionGrantBroker;
+  /** Root session id used to scope shared grants. */
+  grantScope?: SessionId;
   /** Name of the profile's model, for `/model` to mark: what the session runs until it switches. */
   defaultModel?: string;
   /** Persisted `[selected_model].reasoning_effort`, adopted only before the session's own switch. */
@@ -100,6 +106,7 @@ export class Session {
 
   constructor(init: SessionInit) {
     this.init = init;
+    const sharedGrants = createSharedGrants(init);
     this.id = init.id;
     this.cwd = init.cwd;
     this.log = init.log;
@@ -111,31 +118,23 @@ export class Session {
     // not present a fresh baseline as a user change.
     this.approvalPolicyValue = latestPolicy(init.log.events);
     this.presentationValue = initialPresentation(init.log.events, init.config.defaultPresentation);
-    this.modelSwitch = new ModelSwitcher({
-      scope: init.scope, log: init.log, contextLimit: init.config.maxContextTokens,
-      initialEffort: init.initialEffort,
-      ...(init.models === undefined ? {} : { directory: init.models }),
-      ...(init.defaultModel === undefined ? {} : { defaultModel: init.defaultModel }),
-      ...(init.onModelChange === undefined ? {} : { onChange: init.onModelChange }),
-    });
+    this.modelSwitch = createModelSwitcher(init);
     const store = init.scope.tryGet('pluginStore');
     this.mounts = new MountTable(init.scope, init.mountable ?? EMPTY_MOUNTS, init.log,
       store === undefined ? undefined : { store, createdBy: { sessionId: init.id, agent: init.name ?? 'main' } });
     this.pipeline = new ToolPipeline({
       scope: init.scope, log: init.log, sessionId: init.id, cwd: init.cwd, workspace: init.workspace,
       approvalTimeoutMs: init.config.approvalTimeoutMs, spillChars: init.config.spillChars, now: init.now ?? Date.now,
-      sessionPolicy: () => this.approvalPolicyValue,
-      teamTools: init.teamTools ?? new Set(),
-      spawnHandle: init.spawnHandle ?? NO_SPAWN,
-      spawnRisk: init.spawnRisk ?? (() => 'low'),
-      mounts: this.mounts,
-      mountTools: init.mountTools ?? new Set(),
+      sessionPolicy: () => this.approvalPolicyValue, ...(sharedGrants === undefined ? {} : { sharedGrants }),
+      teamTools: init.teamTools ?? new Set(), spawnHandle: init.spawnHandle ?? NO_SPAWN,
+      spawnRisk: init.spawnRisk ?? (() => 'low'), mounts: this.mounts, mountTools: init.mountTools ?? new Set(),
       ...this.scriptHost(init),
     });
     init.log.subscribe((event) => {
       runEmit(init.scope, 'session/event', event, () => undefined);
       this.publish({ kind: 'event', event });
     });
+    init.workspace.shell.subscribeTasks?.(() => this.publish({ kind: 'processTasks', tasks: this.processTasks() }));
   }
 
   /** run_script support when the profile has a runner that can run scripts. */
@@ -145,14 +144,10 @@ export class Session {
     return { scripts: createScriptHost({ runner, log: init.log, pipeline: () => this.pipeline, maxCalls: init.maxScriptCalls ?? null }) };
   }
 
-  get state(): SessionState {
-    return this.stateValue;
-  }
+  get state(): SessionState { return this.stateValue; }
 
   /** A copy of the runtime limits captured when this session was created. */
-  get runtimeConfig(): SessionConfig {
-    return { ...this.init.config };
-  }
+  get runtimeConfig(): SessionConfig { return { ...this.init.config }; }
 
   get scope(): Scope {
     return this.init.scope;
@@ -319,6 +314,15 @@ export class Session {
     return acceptSteer(this, text, source, options);
   }
 
+  /** Internal only: clients cannot submit runtime notification metadata. */
+  notifyTask(notification: BackgroundTaskNotification, text: string): Promise<void> { return acceptTaskNotification(this, notification, text); }
+
+  processTasks = (): ProcessTaskInfo[] => this.init.workspace.shell.tasks?.() ?? [];
+  peekProcessTask = (id: string): string => this.init.workspace.shell.peekTask?.(id) ?? '';
+  readProcessTaskOutput = (id: string): { output: string; logPath: string | null } =>
+    this.init.workspace.shell.readTaskOutput?.(id) ?? { output: this.peekProcessTask(id), logPath: null };
+  killProcessTask = (id: string): void => this.init.workspace.shell.killTask?.(id);
+
   /** True while a turn is active and its abort controller has not fired. */
   isTurnActive(): boolean { return this.stateValue === 'running' && this.turnAbort !== undefined && !this.turnAbort.signal.aborted; }
 
@@ -356,8 +360,7 @@ export class Session {
     this.stateValue = 'running';
     this.loop = this.drain().catch((error: unknown) => {
       // The log is no longer trustworthy; stop accepting work and surface it.
-      this.failure = error;
-      this.stateValue = 'closed';
+      this.failure = error; this.stateValue = 'closed';
     });
   }
 
@@ -389,15 +392,15 @@ export class Session {
         steerEnvelope: () => this.init.config.steerEnvelope !== false,
         outputSchema: resolveTurnOutputSchema(this.log.events, inputIds, this.hostOutputSchema),
       }, inputIds);
-      this.turnAbort = undefined;
-      this.workflowTurn = false;
+      this.turnAbort = undefined; this.workflowTurn = false;
       // Steers too late for this turn are parked in the next-turn inbox; the
       // drain loop continues with them (D1: never silently drop a steer).
       this.steers.flushInto(this.inbox);
       // A model chosen during the turn takes over at its boundary, before the next one starts.
       await this.modelSwitch.applyPending();
     }
-    await this.modelSwitch.applyPending();
+    // The last inbox check and idle transition are synchronous; a completion
+    // arriving during the preceding await is already visible to the loop check.
     this.stateValue = 'idle';
   }
 

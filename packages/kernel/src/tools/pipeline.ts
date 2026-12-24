@@ -23,6 +23,8 @@ export interface PipelineOptions {
   now: () => number;
   /** The session's approval override at the time a call is decided. */
   sessionPolicy: () => SessionApprovalPolicy | null;
+  /** Root-team grants shared by parent and descendants. */
+  sharedGrants?: { has(key: string): boolean; add(key: string): void };
   /** Names of tools a multiagent@1 plugin declared; only they get a SpawnHandle. */
   teamTools: ReadonlySet<string>;
   /** Risk of a delegation call from its input: high when it gives the child more than its parent has. */
@@ -67,6 +69,11 @@ export class ToolPipeline {
   /** Forgets tools the user allowed "for this session"; used when the session's approval override is reset. */
   resetSessionAllows(): void {
     this.allowedForSession.clear();
+  }
+
+  private isPreapproved(allowKey: string, raised: boolean): boolean {
+    if (raised) return false;
+    return this.allowedForSession.has(allowKey) || this.options.sharedGrants?.has(allowKey) === true;
   }
 
   /** Logs tool/requested. Called for every call of a model message, in issue order, before any call runs. */
@@ -188,7 +195,7 @@ export class ToolPipeline {
     const guarded = guard !== undefined;
     const raised = (risk === 'high' && tool.annotations.readOnly === true) || widens || guarded;
     const allowKey = this.allowKeyOf(tool, call);
-    if (this.allowedForSession.has(allowKey) && !raised) return null;
+    if (this.isPreapproved(allowKey, raised)) return null;
     const { scope, log, sessionId, approvalTimeoutMs, now } = this.options;
     const outcome = await requestApproval({
       log, sessionId, call, tool, signal, now, risk, approver: scope.tryGet('approver'), timeoutMs: approvalTimeoutMs,
@@ -196,7 +203,10 @@ export class ToolPipeline {
     });
     if (outcome.decision === 'allow') {
       // "For this session" never extends to later spawns that widen capabilities or guarded calls.
-      if (outcome.scope === 'session' && !widens && !guarded) this.allowedForSession.add(allowKey);
+      if (outcome.scope === 'session' && !widens && !guarded) {
+        this.allowedForSession.add(allowKey);
+        this.options.sharedGrants?.add(allowKey);
+      }
       return null;
     }
     if (signal.aborted) return NOT_EXECUTED;

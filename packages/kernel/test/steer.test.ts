@@ -1,6 +1,6 @@
 import { FakeModel, blockingTool, callTool, echoTool, eventsOfType, hang, say, testProfile } from '@unagent/testkit';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createKernel, type Kernel } from '../src/index.ts';
+import { createKernel, projectSnapshot, type Kernel } from '../src/index.ts';
 
 let kernel: Kernel | undefined;
 afterEach(async () => {
@@ -41,6 +41,55 @@ describe('steer', () => {
     const steerMessage = model.requests[1]?.messages.filter((m) => m.role === 'user').at(-1);
     expect(steerMessage?.content).toContain('only run the auth package');
     expect(steerMessage?.content).toContain('运行中补充');
+  });
+
+  it('claims a background report alongside a user steer without making it a user correction', async () => {
+    const block = blockingTool();
+    const model = new FakeModel([callTool('block', {}, 'c1'), say('done')]);
+    const session = await setup({ model, tools: [block] });
+    const notification = { taskId: 'bg-7', agentName: 'review', status: 'failed' } as const;
+    await session.submit('go', 'test');
+    await block.started;
+    await session.notifyTask(notification, 'tests failed');
+    const steer = await session.steer('check parser only', 'local');
+    const pending = projectSnapshot(session.log.events, 'running');
+    expect(pending.pendingNotifications).toMatchObject([{ text: 'tests failed', notification }]);
+    expect(pending.transcript).not.toContainEqual(expect.objectContaining({ text: 'tests failed' }));
+    block.release();
+    await session.whenIdle();
+
+    const snapshot = projectSnapshot(session.log.events, 'idle');
+    expect(snapshot.pendingNotifications).toBeUndefined();
+    expect(snapshot.transcript.filter((item) => item.kind === 'notification')).toEqual([{ kind: 'notification', text: 'tests failed', notification }]);
+    expect(eventsOfType(session.log.events, 'turn/started')).toHaveLength(1);
+    expect(eventsOfType(session.log.events, 'turn/steered')).toMatchObject([{ inputIds: [pending.pendingNotifications?.[0]?.inputId, steer.inputId] }]);
+    const messages = model.requests[1]?.messages ?? [];
+    const report = messages.find((m) => typeof m.content === 'string' && m.content.includes('tests failed'));
+    expect(report?.content).toContain('bg-7');
+    expect(report?.content).not.toContain('运行中补充');
+    expect(messages.at(-1)?.content).toContain('运行中补充');
+  });
+
+  it('merges multiple task notifications into one boundary model request', async () => {
+    const block = blockingTool();
+    const model = new FakeModel([callTool('block', {}, 'c1'), say('done')]);
+    const session = await setup({ model, tools: [block] });
+
+    await session.submit('go', 'test');
+    await block.started;
+    await session.notifyTask({ taskId: 'bg-1', agentName: 'one', status: 'completed' }, 'first report');
+    await session.notifyTask({ taskId: 'bg-2', agentName: 'two', status: 'failed' }, 'second report');
+    block.release();
+    await session.whenIdle();
+
+    const steered = eventsOfType(session.log.events, 'turn/steered');
+    expect(steered).toHaveLength(1);
+    expect(steered[0]?.inputIds).toHaveLength(2);
+    const request = model.requests[1];
+    const reminders = request?.messages.filter((message) => message.role === 'system');
+    expect(reminders).toHaveLength(2);
+    expect(request?.messages.map((message) => typeof message.content === 'string' ? message.content : '').join('\n')).toContain('first report');
+    expect(request?.messages.map((message) => typeof message.content === 'string' ? message.content : '').join('\n')).toContain('second report');
   });
 
   it('renders steer verbatim when the envelope is disabled', async () => {

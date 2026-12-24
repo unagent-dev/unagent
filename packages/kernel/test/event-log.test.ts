@@ -125,7 +125,7 @@ describe('EventLog', () => {
     expect(() => upgradeLog(newer)).toThrow(/reads up to/);
   });
 
-  it('migrates a v1 log to v2 without rewriting events', () => {
+  it('upgrades old logs to the current format without rewriting events', () => {
     const v1 = { header: { formatVersion: 1, sessionId, createdAt: 0 }, events: [input(1)], droppedBytes: 0 } as unknown as LoadedLog;
     const upgraded = upgradeLog(v1);
     expect(upgraded.header.formatVersion).toBe(SESSION_FORMAT_VERSION);

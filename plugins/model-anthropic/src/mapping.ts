@@ -53,6 +53,10 @@ export const toMessages = (history: readonly ChatMessage[]): MessageParam[] => {
       const last = out.at(-1);
       if (last?.role === 'user' && Array.isArray(last.content) && last.content.every((block) => block.type === 'tool_result')) last.content.push(result);
       else out.push({ role: 'user', content: [result] });
+    } else if (message.role === 'system') {
+      // Anthropic's system field is top-level and cannot preserve a mid-turn
+      // position; Claude Code's own reminder convention is a user-role block.
+      out.push({ role: 'user', content: message.content });
     } else if (message.role === 'user') {
       if (typeof message.content === 'string') {
         out.push({ role: 'user', content: message.content });

@@ -130,19 +130,19 @@ export const eventsAfter = (events: readonly SessionEvent[], throughSeq: number)
     || (open !== null && (event.type === 'turn/started' || event.type === 'turn/steered') && event.turnId === open));
 };
 
-const cappedMessages = (events: readonly SessionEvent[], maxChars: number): ChatMessage[] =>
-  deriveMessages(events, { renderResult: (result, seq) => projectResult(result, seq, maxChars) });
+const cappedMessages = (events: readonly SessionEvent[], maxChars: number, steerEnvelope?: boolean): ChatMessage[] =>
+  deriveMessages(events, { steerEnvelope, renderResult: (result, seq) => projectResult(result, seq, maxChars) });
 
 /** Messages left after a cut at `throughSeq`, without the summary. */
-export const projectFrom = (events: readonly SessionEvent[], throughSeq: number, maxToolResultChars: number): ChatMessage[] =>
-  cappedMessages(eventsAfter(events, throughSeq), maxToolResultChars);
+export const projectFrom = (events: readonly SessionEvent[], throughSeq: number, maxToolResultChars: number, steerEnvelope?: boolean): ChatMessage[] =>
+  cappedMessages(eventsAfter(events, throughSeq), maxToolResultChars, steerEnvelope);
 
 /** Projects model history: the latest summary first, then every event after its coverage boundary. */
-export const createProjectHistory = (options: ProjectOptions = {}): ContextProvider['project'] => (events) => {
+export const createProjectHistory = (options: ProjectOptions = {}): ContextProvider['project'] => (events, projection) => {
   const anchor = latestCompaction(events);
   const maxChars = options.maxToolResultChars ?? 0;
-  if (anchor === null) return cappedMessages(events, maxChars);
-  return [summaryMessage(anchor.summary), ...projectFrom(events, anchor.throughSeq, maxChars)];
+  if (anchor === null) return cappedMessages(events, maxChars, projection?.steerEnvelope);
+  return [summaryMessage(anchor.summary), ...projectFrom(events, anchor.throughSeq, maxChars, projection?.steerEnvelope)];
 };
 
 export const projectHistory = createProjectHistory();

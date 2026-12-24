@@ -22,7 +22,7 @@ export const createShellTool = (config: ToolsShellConfig): ToolDefinition => ({
   name: 'shell',
   description: [
     'Run a shell command in the workspace root (POSIX /bin/sh on macOS/Linux; Git Bash or cmd.exe on Windows x64). Returns exit code, stdout and stderr.',
-    'With background: true it starts the command (a dev server, a watcher, a long build) and returns its id at once; read its output with shell_output and stop it with shell_kill.',
+    'With background: true it starts the command (a dev server, a watcher, a long build) and returns its id at once; read its output with shell_output and stop it with shell_kill. A foreground command that reaches its timeout is automatically moved to the background and returns its task id.',
   ].join(' '),
   input: {
     type: 'object',
@@ -47,7 +47,16 @@ export const createShellTool = (config: ToolsShellConfig): ToolDefinition => ({
     }
     try {
       const result = await ctx.shell.exec(command, { timeoutMs: timeoutMs ?? config.defaultTimeoutMs, signal: ctx.signal });
-      const output: JsonValue = { exitCode: result.exitCode, timedOut: result.timedOut, stdout: result.stdout, stderr: result.stderr };
+      const output = {
+        exitCode: result.exitCode,
+        timedOut: result.timedOut,
+        stdout: result.stdout,
+        stderr: result.stderr,
+        ...(result.backgroundTask === undefined ? {} : { backgroundTask: result.backgroundTask }),
+        ...(result.backgroundTask === undefined ? {} : {
+          note: `Command exceeded its timeout and was moved to background as ${result.backgroundTask.id}; use shell_output or shell_kill.`,
+        }),
+      } as unknown as JsonValue;
       return { status: 'ok', output };
     } catch (error) {
       return { status: 'error', code: 'failed', message: error instanceof Error ? error.message : String(error) };

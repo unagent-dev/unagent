@@ -1,6 +1,6 @@
-import type { ModelRequest, SessionEvent, SessionId, ToolResult, Workspace } from '@unagent/contracts';
+import type { ModelRequest, SessionEvent, SessionId, ToolDefinition, ToolResult, Workspace } from '@unagent/contracts';
 import { multiagentDefault } from '@unagent/plugin-multiagent-default';
-import { FakeModel, MemorySessionStore, callTool, eventsOfType, fail, hang, say, servicePlugin, testProfile, type FakeReply } from '@unagent/testkit';
+import { FakeModel, MemorySessionStore, blockingTool, callTool, eventsOfType, fail, hang, say, servicePlugin, testProfile, type FakeReply } from '@unagent/testkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createKernel, type AgentCatalog, type Kernel } from '../src/index.ts';
 import { BackgroundTaskRegistry } from '../src/session/background-tasks.ts';
@@ -32,9 +32,9 @@ const fakeWorkspace = servicePlugin('workspace', {
   }),
 });
 
-const boot = async (model: FakeModel) => {
+const boot = async (model: FakeModel, tools: ToolDefinition[] = []) => {
   const store = new MemorySessionStore();
-  const { plugins } = testProfile({ model, tools: [], store });
+  const { plugins } = testProfile({ model, tools, store });
   kernel = await createKernel({ plugins: [...plugins.filter((entry) => entry.plugin.name !== 'test-workspace'), fakeWorkspace, { plugin: multiagentDefault }] });
   return { kernel, store };
 };
@@ -48,8 +48,8 @@ const waitFor = async (predicate: () => boolean, timeoutMs = 4_000): Promise<voi
   if (!predicate()) throw new Error('timed out waiting for condition');
 };
 
-const peerInputs = (events: readonly { type: string; source?: string; text?: string }[]): string[] =>
-  events.flatMap((event) => (event.type === 'input/accepted' && event.source === 'peer' && typeof event.text === 'string' ? [event.text] : []));
+const notifications = (events: readonly SessionEvent[]) =>
+  eventsOfType(events, 'input/accepted').filter((event) => event.intent === 'notification');
 
 const lastUserText = (request: ModelRequest): string => {
   const users = request.messages.filter((message) => message.role === 'user');
@@ -83,7 +83,6 @@ describe('background agents', () => {
       (request) => {
         const text = lastUserText(request);
         if (text === 'slow work') return hang();
-        if (text.includes('[background agent')) return say('parent noted the kill');
         return say('parent finished early');
       },
     );
@@ -127,7 +126,6 @@ describe('background agents', () => {
       (request) => {
         const text = lastUserText(request);
         if (text === 'slow work') return hang();
-        if (text.includes('[background agent')) return say('noted');
         return say('parent done');
       },
     );
@@ -149,30 +147,35 @@ describe('background agents', () => {
     await child?.whenIdle();
     const outcome = eventsOfType(child?.log.events ?? [], 'turn/completed')[0]?.outcome;
     expect(outcome?.status).toBe('interrupted');
-    await waitFor(() => peerInputs(parent.log.events).some((text) => text.includes('[background agent "slow" killed]')));
+    await waitFor(() => notifications(parent.log.events).length > 0);
+    expect(notifications(parent.log.events)).toMatchObject([{ notification: { taskId: 'bg-1', agentName: 'slow', status: 'killed' } }]);
 
     // Unknown ids are a typed tool error at the handle boundary.
     expect(() => handle.backgroundTaskOutput('bg-404')).toThrow(/unknown background task "bg-404"/);
     await expect(handle.killBackgroundTask('bg-404')).rejects.toThrow(/unknown background task "bg-404"/);
   });
 
-  it('delivers the completed answer as a peer input and stores it for output', async () => {
+  it('wakes an idle parent with a completed task notification and stores the answer', async () => {
+    const childGate = blockingTool('child_gate');
     const model = routedModel(
       callTool('subagent', { task: 'background work', name: 'bg', background: true }, 'c1'),
       (request) => {
         const text = lastUserText(request);
-        if (text === 'background work') return say('BG_ANSWER_42');
-        if (text.includes('[background agent')) return say('PARENT_ACK');
+        if (text === 'background work') return request.messages.some((m) => m.role === 'tool')
+          ? say('BG_ANSWER_42') : callTool('child_gate', {}, 'c-child');
         return say('PARENT_FINAL');
       },
     );
-    const { kernel: k } = await boot(model);
+    const { kernel: k } = await boot(model, [childGate]);
     const parent = await k.sessions.create({ cwd: ROOT });
     await parent.submit('go', 'test');
-
-    await waitFor(() =>
-      peerInputs(parent.log.events).some((text) => text.includes('[background agent "bg" completed]') && text.includes('BG_ANSWER_42')),
-    );
+    await childGate.started;
+    await parent.whenIdle();
+    childGate.release();
+    await waitFor(() => notifications(parent.log.events).length > 0);
+    expect(notifications(parent.log.events)).toMatchObject([{
+      source: 'peer', text: 'BG_ANSWER_42', notification: { taskId: 'bg-1', agentName: 'bg', status: 'completed' },
+    }]);
     await waitFor(() => k.sessions.tree.backgroundTasks.listFor(parent.id)[0]?.status === 'completed');
 
     const handle = k.sessions.tree.handle(parent, 'c9' as never, new AbortController().signal);
@@ -180,11 +183,36 @@ describe('background agents', () => {
 
     // The parent's next turn actually saw the completion text in its model request.
     await waitFor(() =>
-      model.requests.some((request) => request.messages.some((message) => message.role === 'user' && typeof message.content === 'string' && message.content.includes('BG_ANSWER_42'))),
+      model.requests.some((request) => request.messages.some((message) => typeof message.content === 'string' && message.content.includes('BG_ANSWER_42'))),
     );
     await parent.whenIdle();
     const peerTurns = eventsOfType(parent.log.events, 'turn/completed');
-    expect(peerTurns.length).toBeGreaterThanOrEqual(2);
+    expect(peerTurns).toHaveLength(2);
+  });
+
+  it('reconciles running tasks from durable lifecycle events after a daemon restart', async () => {
+    const store = new MemorySessionStore();
+    const model = routedModel(
+      callTool('subagent', { task: 'slow work', name: 'restart', background: true }, 'c1'),
+      (request) => (lastUserText(request) === 'slow work' ? hang() : say('parent done')),
+    );
+    const { plugins } = testProfile({ model, tools: [], store });
+    kernel = await createKernel({ plugins: [...plugins.filter((entry) => entry.plugin.name !== 'test-workspace'), fakeWorkspace, { plugin: multiagentDefault }] });
+    const parent = await kernel.sessions.create({ cwd: ROOT });
+    await parent.submit('go', 'test');
+    await waitFor(() => kernel!.sessions.tree.backgroundTasks.listFor(parent.id)[0]?.status === 'running');
+
+    const restartModel = new FakeModel([say('after restart')]);
+    const restartProfile = testProfile({ model: restartModel, tools: [], store });
+    const restartKernel = await createKernel({
+      plugins: [...restartProfile.plugins.filter((entry) => entry.plugin.name !== 'test-workspace'), fakeWorkspace, { plugin: multiagentDefault }],
+    });
+    const resumed = await restartKernel.sessions.resume(parent.id);
+    await waitFor(() => restartKernel.sessions.tree.backgroundTasks.listFor(parent.id)[0]?.status === 'failed');
+    expect(store.events(parent.id).some((event) => event.type === 'background/task' && event.status === 'failed' && event.error?.includes('daemon restarted'))).toBe(true);
+    await resumed.session.whenIdle();
+    expect(restartModel.requests.some((request) => request.messages.some((message) => typeof message.content === 'string' && message.content.includes('daemon restarted')))).toBe(true);
+    await restartKernel.dispose();
   });
 
   it('safely discards completion when the parent session is closed and cleans up the child', async () => {
@@ -210,7 +238,7 @@ describe('background agents', () => {
       const status = k.sessions.tree.backgroundTasks.get(taskId)?.status;
       return status === 'failed' || status === 'killed';
     });
-    expect(peerInputs(parent.log.events).some((text) => text.includes('[background agent'))).toBe(false);
+    expect(notifications(parent.log.events)).toHaveLength(0);
   });
 
   it('starts a composed catalog agent in the background and delivers its answer', async () => {
@@ -222,7 +250,7 @@ describe('background agents', () => {
     };
     const parentModel = routedModel(
       callTool('start_agent', { task: 'catalog work', name: 'cat', profile: { preset: 'reader' }, background: true }, 'c1'),
-      (request) => (lastUserText(request).includes('[background agent') ? say('ACK') : say('PARENT_FINAL')),
+      () => say('PARENT_FINAL'),
     );
     const store = new MemorySessionStore();
     const { plugins } = testProfile({ model: parentModel, store });
@@ -233,9 +261,8 @@ describe('background agents', () => {
     const parent = await kernel.sessions.create({ cwd: ROOT });
     await parent.submit('go', 'test');
 
-    await waitFor(() =>
-      peerInputs(parent.log.events).some((text) => text.includes('[background agent "cat" completed]') && text.includes('CAT_ANSWER')),
-    );
+    await waitFor(() => notifications(parent.log.events).length > 0);
+    expect(notifications(parent.log.events)).toMatchObject([{ text: 'CAT_ANSWER', notification: { agentName: 'cat', status: 'completed' } }]);
     const record = kernel.sessions.tree.backgroundTasks.listFor(parent.id)[0];
     expect(record).toMatchObject({ agentName: 'cat', status: 'completed' });
     expect(kernel.sessions.tree.descendants(parent.id).find((ref) => ref.name === 'cat')?.kind).toBe('agent');
@@ -248,7 +275,6 @@ describe('background agents', () => {
       (request) => {
         const text = lastUserText(request);
         if (text === 'failing work') return fail('model blew up');
-        if (text.includes('[background agent')) return say('PARENT_ACK');
         return say('PARENT_FINAL');
       },
     );
@@ -259,7 +285,8 @@ describe('background agents', () => {
     await waitFor(() => k.sessions.tree.backgroundTasks.listFor(parent.id)[0]?.status === 'failed');
     const handle = k.sessions.tree.handle(parent, 'c9' as never, new AbortController().signal);
     expect(handle.backgroundTaskOutput('bg-1')).toMatchObject({ status: 'failed', error: expect.stringContaining('model blew up') });
-    await waitFor(() => peerInputs(parent.log.events).some((text) => text.includes('model blew up')));
+    await waitFor(() => notifications(parent.log.events).length > 0);
+    expect(notifications(parent.log.events)).toMatchObject([{ text: expect.stringContaining('model blew up'), notification: { status: 'failed' } }]);
     await parent.whenIdle();
   });
 
@@ -277,7 +304,6 @@ describe('background agents', () => {
       (request) => {
         const text = lastUserText(request);
         if (text === 'tool work') return hang();
-        if (text.includes('[background agent')) return say('noted kill');
         return steps[Math.min(parentStep++, steps.length - 1)] ?? say('done');
       },
     );

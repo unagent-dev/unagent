@@ -1,4 +1,4 @@
-import { addUsage, assistantNarration, emptyUsage, projectTeam, userContentToText, type ImageAttachment, type JsonValue, type PendingUserInput, type RequestId, type SessionEvent, type SessionSnapshot, type SessionView, type ToolResult, type TranscriptItem, type UsageTotals } from '@unagent/contracts';
+import { addUsage, assistantNarration, emptyUsage, projectTeam, userContentToText, type ImageAttachment, type InputId, type JsonValue, type PendingTaskNotification, type PendingUserInput, type ProcessTaskInfo, type RequestId, type SessionEvent, type SessionSnapshot, type SessionView, type ToolResult, type TranscriptItem, type UsageTotals } from '@unagent/contracts';
 
 const BRIEF = 200;
 
@@ -14,14 +14,31 @@ interface Fold {
   tools: Map<string, Extract<TranscriptItem, { kind: 'tool' }>>;
   approvals: Map<RequestId, SessionSnapshot['pendingApprovals'][number]>;
   userInputs: Map<RequestId, PendingUserInput>;
+  notices: Map<InputId, PendingTaskNotification>;
+  tasks: Map<string, NonNullable<SessionSnapshot['backgroundTasks']>[number]>;
   usage: UsageTotals;
 }
 
 type Folder = (fold: Fold, event: SessionEvent) => void;
 
+const deliverNotifications: Folder = (fold, event) => {
+  if (event.type !== 'turn/started' && event.type !== 'turn/steered') return;
+  for (const inputId of event.inputIds) {
+    const notice = fold.notices.get(inputId);
+    if (notice === undefined) continue;
+    fold.transcript.push({ kind: 'notification', text: notice.text, notification: notice.notification });
+    fold.notices.delete(inputId);
+  }
+};
+
 const FOLDERS: Partial<Record<SessionEvent['type'], Folder>> = {
   'input/accepted': (fold, event) => {
     if (event.type === 'input/accepted') {
+      if (event.intent === 'notification') {
+        const { inputId, text, notification } = event;
+        fold.notices.set(inputId, { inputId, text, notification });
+        return;
+      }
       const attachments = event.attachments as readonly ImageAttachment[] | undefined;
       const text =
         attachments === undefined || attachments.length === 0
@@ -32,6 +49,21 @@ const FOLDERS: Partial<Record<SessionEvent['type'], Folder>> = {
             ]);
       fold.transcript.push({ kind: 'user', text });
     }
+  },
+  'turn/started': deliverNotifications,
+  'turn/steered': deliverNotifications,
+  'background/task': (fold, event) => {
+    if (event.type !== 'background/task') return;
+    fold.tasks.set(event.taskId, {
+      id: event.taskId,
+      name: event.agentName,
+      parentSessionId: event.sessionId,
+      childSessionId: event.childSessionId,
+      status: event.status,
+      startedAt: event.startedAt,
+      finishedAt: event.finishedAt,
+      hasResult: event.result !== undefined || event.error !== undefined,
+    });
   },
   'model/message': (fold, event) => {
     if (event.type !== 'model/message') return;
@@ -89,12 +121,19 @@ const FOLDERS: Partial<Record<SessionEvent['type'], Folder>> = {
 };
 
 /** Client view folded from the log. Same input, same output: online and replayed views match. */
-export const projectSnapshot = (events: readonly SessionEvent[], state: SessionView): SessionSnapshot => {
-  const fold: Fold = { transcript: [], tools: new Map(), approvals: new Map(), userInputs: new Map(), usage: emptyUsage() };
+export const projectSnapshot = (
+  events: readonly SessionEvent[],
+  state: SessionView,
+  processTasks: readonly ProcessTaskInfo[] = [],
+): SessionSnapshot => {
+  const fold: Fold = { transcript: [], tools: new Map(), approvals: new Map(), userInputs: new Map(), notices: new Map(), tasks: new Map(), usage: emptyUsage() };
   for (const event of events) FOLDERS[event.type]?.(fold, event);
   const team = projectTeam(events);
   return {
     lastSeq: events.at(-1)?.seq ?? 0, state, transcript: fold.transcript, pendingApprovals: [...fold.approvals.values()], pendingUserInputs: [...fold.userInputs.values()], usage: fold.usage,
+    ...(fold.notices.size === 0 ? {} : { pendingNotifications: [...fold.notices.values()] }),
+    ...(fold.tasks.size === 0 ? {} : { backgroundTasks: [...fold.tasks.values()].sort((a, b) => a.startedAt - b.startedAt) }),
+    ...(processTasks.length === 0 ? {} : { processTasks: [...processTasks] }),
     ...(team.tasks.size + team.channels.size === 0 ? {} : { team: { tasks: [...team.tasks.values()], channels: [...team.channels.values()] } }),
   };
 };

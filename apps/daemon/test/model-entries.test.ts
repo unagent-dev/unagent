@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { modelEntries } from '../src/profile.ts';
 import { DEFAULT_MEMORY_SETTINGS } from '../src/memory-settings.ts';
+import { DEFAULT_BACKGROUND_TASKS_SETTINGS } from '../src/background-tasks-settings.ts';
 import type { Settings } from '../src/settings.ts';
 
 const settings = (models: Settings['models'], providers: Settings['providers'] = []): Settings => ({
@@ -8,6 +9,7 @@ const settings = (models: Settings['models'], providers: Settings['providers'] =
   selectedModel: models[0]?.name ?? 'claude',
   approval: { mode: 'read-only', allowTools: [], denyTools: [] },
   sandbox: { mode: 'auto', network: false, writable: [] },
+  backgroundTasks: DEFAULT_BACKGROUND_TASKS_SETTINGS,
   memory: DEFAULT_MEMORY_SETTINGS,
   providers,
 });

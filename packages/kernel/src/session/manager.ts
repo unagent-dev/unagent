@@ -9,6 +9,7 @@ import { EventLog } from '../log/event-log.ts';
 import { upgradeLog } from '../log/format.ts';
 import { recoverLog, type RecoveryResult } from './recovery.ts';
 import { Session, type SessionConfig } from './session.ts';
+import { buildSessionInit } from './session-init.ts';
 import { denyFilteredToolRegistry, filteredToolRegistry, layeredToolRegistry } from '../tools/registry.ts';
 import { layeredCommandRegistry } from '../commands/registry.ts';
 import { runWaterfall } from '../host/hooks.ts';
@@ -37,6 +38,8 @@ interface Lineage {
   background?: boolean;
   /** Catalog entries it runs with, resolved: its launcher's for a subagent, its own for an agent; null is the default profile. */
   composition?: Composition | null;
+  /** Root session for team-scoped runtime grants. */
+  rootId?: SessionId;
   /** Every tool its launcher runs without, from settings and host options. */
   disabledTools?: readonly string[];
 }
@@ -83,6 +86,7 @@ export class SessionManager {
     resolveSessionCatalog?: (args: { scope: Scope; config: SessionConfig }) => PreparedCatalog | undefined | Promise<PreparedCatalog | undefined>,
     catalogToolsForView?: (view: AgentCatalogView) => ToolDefinition[],
     extraBaseToolNames?: () => readonly string[],
+    backgroundTaskMaxPerSession?: number,
   ) {
     this.mounts = mounts;
     this.models = models;
@@ -106,6 +110,7 @@ export class SessionManager {
       compositionOf: (id) => this.origins.get(id)?.composition ?? null,
       disabledToolsOf: (id) => this.origins.get(id)?.disabledTools ?? [],
       now: this.now,
+      backgroundTaskMaxPerSession,
       baseTools: () => {
         const names = this.profile.get('tools').list().map((tool) => tool.name);
         // MCP tools are synced into each session's private layer from the shared
@@ -136,6 +141,7 @@ export class SessionManager {
     const inheritedConfig = { ...parent.runtimeConfig, defaultPresentation: parent.presentation() };
     const child = await this.open(plan.cwd, plan.kind, {
       parent: { sessionId: parent.id, callId }, name: plan.name, depth: plan.depth, tools: plan.tools, kind: plan.kind, background: plan.background, composition: plan.composition,
+      rootId: this.tree.rootOf(parent.id),
       disabledTools: this.origins.get(parent.id)?.disabledTools ?? [],
     }, inheritedConfig);
     await child.inheritApprovalPolicy(parent.approvalPolicy());
@@ -206,7 +212,9 @@ export class SessionManager {
       ...(created.kind === undefined ? {} : { kind: created.kind }),
       composition: this.recompose(id, created.composition),
     }, config, host);
+    this.tree.backgroundTasks.hydrate(id, stored.events);
     const recovery = await recoverLog(log, stored.droppedBytes);
+    await this.tree.reconcileInterruptedBackgroundTasks(session);
     await runPluginRecovery(log, session.scope, this.events, id);
     try {
       await session.restoreMounts();
@@ -350,22 +358,15 @@ export class SessionManager {
       // Session command contributions are best-effort; the shared commands remain.
     }
     // `spawn` runs only after construction, so the closure never sees an unassigned binding.
-    const session: Session = new Session({
-      id, scope, log, cwd: workspace.root, workspace, config: effectiveConfig, now: this.now,
-      depth: lineage.depth, ...(lineage.tools === undefined ? {} : { tools: lineage.tools }),
-      ...(lineage.name === undefined ? {} : { name: lineage.name }),
-      teamTools: this.teamTools,
-      catalog: sessionCatalog,
+    const session: Session = new Session(buildSessionInit({
+      id, scope, log, workspace, effectiveConfig, config, now: this.now, lineage,
+      teamTools: this.teamTools, catalog: sessionCatalog, grantBroker: this.tree.grants,
       spawnRisk: (args) => sessionCatalog.spawnRisk(args),
       spawnHandle: (callId, signal, args) => this.tree.handle(session, callId, signal, args),
-      mountable: this.mounts.registry,
-      mountTools: this.mounts.tools,
-      ...modelInit,
-      ...(lineage.depth !== 0 ? {} : { initialEffort: config.initialEffort ?? this.initialEffort }),
-      ...(this.onModelChange === undefined ? {} : { onModelChange: this.onModelChange }),
-      pluginEvents: this.events,
-      maxScriptCalls: config.maxScriptCalls,
-    });
+      mountRegistry: this.mounts.registry, mountTools: this.mounts.tools, modelInit,
+      initialEffort: this.initialEffort, onModelChange: this.onModelChange,
+      pluginEvents: this.events, maxScriptCalls: config.maxScriptCalls,
+    }));
     this.live.set(id, session);
     this.origins.set(id, { composition: lineage.composition ?? null, disabledTools });
     if (lineage.parent === undefined) this.tree.register(session, null);

@@ -26,7 +26,7 @@ const completedTurnSeqs = (events: readonly SessionEvent[], afterSeq: number): n
     .map((event) => event.seq);
 
 /**
- * Splits messages into groups starting at a user message, so trimming never
+ * Splits messages into groups starting at a user message (not an automated notice), so trimming never
  * separates an assistant toolCalls message from its tool results. Leading
  * non-user messages form the first group.
  */

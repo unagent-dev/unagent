@@ -12,6 +12,15 @@ import type { Session } from './session.ts';
 const violation = (message: string): HarnessError => new HarnessError('contract_violation', message);
 const NAME = /^[a-z][a-z0-9-]{0,31}$/;
 const LAUNCH_TOOL_NAMES = new Set<string>(AGENT_LAUNCH_TOOL_NAMES);
+/**
+ * Background agents cannot answer an interactive user-input request. Approval
+ * prompts still relay to the parent TUI; all file/shell/web/MCP/delegation
+ * tools remain available, matching Claude Code's unattended background surface.
+ */
+const BACKGROUND_BLOCKED_TOOLS = new Set(['ask_human']);
+
+export const restrictBackgroundTools = (tools: readonly string[]): string[] =>
+  tools.filter((name) => !BACKGROUND_BLOCKED_TOOLS.has(name));
 
 export interface ChildPlan {
   task: string;

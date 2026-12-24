@@ -39,7 +39,7 @@ While a turn is running and the daemon advertises `session.steer`, **Enter**
 sends `turn.steer` (next-step injection into the same turn) and **Tab** sends
 `turn.submit` (explicit next-turn queue); without the capability Enter keeps
 the historical `turn.submit` behavior. Pending inputs live in `App.pending_inputs`
-(`PendingInput { kind: Steer|Queue, turn_id, text }`) and are rendered by
+(`PendingInput { kind: Steer|Queue|Notification, turn_id, text }`) and are rendered by
 `draw_pending_dock` in the auxiliary slot directly above the composer: it is
 backgroundless (pending text stays in the transcript layer until delivered),
 with cyan `↳ steer · turn <id>` rows for the active turn and teal `⇥ queue ·
@@ -47,11 +47,26 @@ next turn` rows for the next turn; `pending_dock_height` reserves one trailing
 blank row so the list is visually separated from the composer slab rather than
 glued to it. The dock clears when `turn/steered` (steer injected; a cyan `↳
 <text>` row plus a dim "已注入当前 turn …" tag is appended to the transcript)
-or `turn/started` (queued item rendered as the normal `❯` user row) binds the id. Idle input is
+or `turn/started` (queued item rendered as the normal `❯` user row) binds the id. Idle user input is
 still echoed immediately and is not docked. The bottom status line shows
 `Enter steer · Tab queue · Esc interrupt` plus `↳ N steer` / `⇥ N queue` counts.
 Failed turn sends restore the draft via `pending_turn_sends`. The slash-palette
 Tab completion arm and the approval/user-input modal key arms take precedence.
+
+Multiline user echoes and delivered notices stay in one `Row`; the renderer's
+inter-row spacer follows the complete message rather than each source newline,
+so copied line breaks do not produce backgroundless blank gaps between lines.
+
+Background task reports use `source: "peer"` **and** `intent: "notification"` on
+`input/accepted`. Never classify the raw result/error `text` by prefix. Keep the
+`inputId` in the dock (even when idle) until a `turn/steered` or `turn/started`
+lists it. Both delivery paths append a magenta `◆ background task` header and
+the raw body, not a user echo or steer. `notification.{taskId,agentName,status}`
+adds detail when present. Agent history uses the same pending/delivered distinction.
+For compact attach, `snapshot.pendingNotifications` restores unbound `{inputId,
+text, notification?}` records; delivered `transcript` items have `kind:
+"notification"`, `text`, and optional `notification`. Do not use
+`pendingUserInputs`: that opens an editable `ask_human` prompt.
 
 Model labels in the status line and intro use `model::display_model`: the kernel
 key `provider/raw-id` is rendered as `[provider] raw-id`; attach info may also
@@ -84,19 +99,36 @@ with unit tests; payload construction is pure/testable.
 
 ## Agent panel and background agents
 
-The agent panel/picker (`draw_agent_panel`, compact `draw_agent_strip`
-when short) renders `App.agents`, which comes from attach `subagents` and
-`agent.changed` notifications. Each row reads the shared `AgentRef`
-(`reference = agent.subagent.unwrap_or(agent)`); `kind` selects the
-subagents/agents tab and the `[subagent]`/`[agent]` badge. Detached
-background tasks (`start_agent`/`subagent` with `background: true`) are
-ordinary tree nodes, so they appear in the same panel: the kernel marks their
-`AgentRef.background = true` (propagated from the background runner's
-`ChildPlan` through `manager.open`), and the TUI adds a cyan `[bg]` tag in
-the panel row and a ` bg` marker in the compact strip. There is no separate
-background command or panel; output is read through the normal agent history
-view. Rendering is covered by
-`ui::tests::agent_panel_marks_background_agents_with_bg_badge`.
+The bottom agent panel/picker (`draw_agent_panel`, compact `draw_agent_strip`
+when short) has `subagents` and `agents` top tabs and renders `App.agents`
+from attach `subagents` and `agent.changed`; each row reads the shared
+`AgentRef` (`reference = agent.subagent.unwrap_or(agent)`), and `kind` selects
+the tab and `[sub]`/`[agent]` badge. Its right column shows current activity
+and a hint to open the task tree; task records are not coupled into this list.
+
+The Task View (`draw_task_view`) is a centered floating overlay painted after
+the normal layout but before approval/confirmation modals. It opens with
+`/task-view` or `o` from the agent panel. It groups `App.task_view_groups()` by
+agent/session, shows only running tasks, and merges agent runs (`bg-n`, from
+`background/task` events) with live shell/process tasks (`shell:bgN`, from
+`ShellCapability.tasks()` / `session.processTasks` and `agent.processTasks`
+relays). Group headers are not selectable; only task rows are. `j/k` selects
+tasks, Enter opens agent history or non-destructive process output
+(`processTask.output`), `x` kills via `processTask.kill` /
+`backgroundTask.kill`, Esc/q closes, and the top-right `[x]` mouse region calls
+the same close action. While open, `task_view_open` keeps the 60 ms tick redraw
+active so ages/status refresh promptly. When no running tasks remain, the next
+draw closes the view automatically. Opening with an agent anchor scrolls to and
+selects that agent's first running task. Process tasks stream to append-only
+`dataDir/tasks/logs/*.log`; `ProcessTaskInfo` carries `pid`/`logPath`, and
+`processTask.output` tails that file. A `processes.json` journal lets a new
+daemon list still-alive processes from the previous generation as `orphaned`
+rows (rendered as `[orphan]`); they can be tailed/killed by pid but are not
+adopted into the old in-memory process table. The bottom agent panel stays
+visible while an agent tree node exists or a task is running; retained completed
+process records alone do not keep it open. Rendering is covered by
+`agent_panel_marks_background_agents_with_bg_badge` and
+`task_detail_renders_in_selected_agent_column`.
 
 ## Non-obvious rules
 

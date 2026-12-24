@@ -20,6 +20,7 @@ import { runTask } from './agent-task.ts';
 import { planChild, type ChildPlan } from './child-plan.ts';
 import { BackgroundTaskRegistry } from './background-tasks.ts';
 import { BackgroundTaskRunner, type BackgroundTreePort } from './background-runner.ts';
+import { SessionGrantBroker } from '../tools/session-grants.ts';
 import { Team } from './team.ts';
 
 export { planChild, type ChildPlan };
@@ -50,6 +51,8 @@ export interface TreeDeps {
   disabledToolsOf(id: SessionId): readonly string[];
   /** Clock for background-task timestamps. */
   now?: () => number;
+  /** Maximum detached agent tasks one parent session may run concurrently. */
+  backgroundTaskMaxPerSession?: number;
 }
 
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
@@ -72,11 +75,13 @@ export class AgentTree {
   private readonly deps: TreeDeps;
   /** Process-local detached-task registry, same lifetime as this tree/manager. */
   readonly backgroundTasks: BackgroundTaskRegistry;
+  /** Interactive session grants shared by every session in one root team. */
+  readonly grants = new SessionGrantBroker();
   private readonly backgroundRunner: BackgroundTaskRunner;
 
   constructor(deps: TreeDeps) {
     this.deps = deps;
-    this.backgroundTasks = new BackgroundTaskRegistry(deps.now);
+    this.backgroundTasks = new BackgroundTaskRegistry(deps.now, deps.backgroundTaskMaxPerSession);
     const port: BackgroundTreePort = {
       reserveTeamSlot: (parent) => this.reserveSlot(parent),
       usedTeamNames: (root) => this.usedNames(root),
@@ -100,6 +105,16 @@ export class AgentTree {
 
   refOf(id: SessionId): AgentRef | null {
     return this.nodes.get(id)?.ref ?? null;
+  }
+
+  reconcileInterruptedBackgroundTasks(session: Session): Promise<void> {
+    return this.backgroundRunner.reconcileInterrupted(session);
+  }
+
+  killBackgroundTask(parentId: SessionId, id: string, reason?: string) {
+    const parent = this.session(parentId);
+    if (parent === undefined) throw new HarnessError('session_not_found', `session ${parentId} does not exist`);
+    return this.backgroundRunner.kill(parent, id, reason);
   }
 
   /** Open agents below `id`, at any depth, parents before their children. */

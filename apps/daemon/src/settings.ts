@@ -7,6 +7,7 @@ import { applyCodexDetection, builtinCodexProvider, hasCodexLogin, type CodexDet
 import { allowAllRootWarning } from './root-warning.ts';
 import { BUILTIN_PLUGINS } from './profile.ts';
 import { readAgentLimits } from './agent-limits-settings.ts';
+import { readBackgroundTasksSettings, applyBackgroundTaskEnvOverrides, type BackgroundTasksSettings } from './background-tasks-settings.ts';
 import { readAgentExtras, rejectOldSubagents, type AgentExtras } from './agent-settings.ts';
 import { readMcpServers, type McpServerEntry } from './mcp-settings.ts';
 import { readMemorySettings, type MemorySettings } from './memory-settings.ts';
@@ -24,6 +25,8 @@ export interface Settings extends CodexDetection {
   approval: ApprovalClientConfig;
   /** `[sandbox]` OS shell isolation defaults. */
   sandbox: SandboxSettings;
+  /** `[background_tasks]` concurrency limits for detached agents and shell processes. */
+  backgroundTasks: BackgroundTasksSettings;
   /** `[memory]` local memory extraction/consolidation; defaults filled when absent; see memory-settings.ts. */
   memory: MemorySettings;
   /** `[capabilities]` and `[presets]` a collaborating agent may be composed from; see agent-settings.ts. */
@@ -221,8 +224,9 @@ export const parseSettings = (file: string, text: string, env: NodeJS.ProcessEnv
   const steer = readSteerSettings(file, root.steer);
   const mcp = readMcpServers(file, root.mcp, env);
   const memory = readMemorySettings(file, root.memory);
+  const backgroundTasks = readBackgroundTasksSettings(file, root.background_tasks);
   return {
-    models, selectedModel, ...(selectedEffort === undefined ? {} : { selectedEffort }), approval: readApproval(file, root.approval), sandbox: readSandbox(file, root.sandbox), memory, ...codexDetection,
+    models, selectedModel, ...(selectedEffort === undefined ? {} : { selectedEffort }), approval: readApproval(file, root.approval), sandbox: readSandbox(file, root.sandbox), backgroundTasks, memory, ...codexDetection,
     ...(agents === undefined ? {} : { agents }),
     ...agentLimits,
     ...(steer === undefined ? {} : { steer }),
@@ -245,10 +249,11 @@ export const applyEnvOverrides = (settings: Settings, env: NodeJS.ProcessEnv): S
     return { ...entry, config };
   });
   const approval = { ...settings.approval };
+  const backgroundTasks = applyBackgroundTaskEnvOverrides(settings.backgroundTasks, env);
   const criticalEnv = env.UNAGENT_ALLOW_CRITICAL_REMOVAL;
   if (criticalEnv === '1' || criticalEnv === 'true') approval.allowCriticalRemoval = true;
   else if (criticalEnv === '0' || criticalEnv === 'false') approval.allowCriticalRemoval = false;
-  return { ...settings, models, approval };
+  return { ...settings, models, approval, backgroundTasks };
 };
 
 export type LoadResult =

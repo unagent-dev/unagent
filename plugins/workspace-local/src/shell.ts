@@ -1,53 +1,58 @@
-import { spawn } from 'node:child_process';
 import type { ShellCapability, ShellResult } from '@unagent/contracts';
-import { BackgroundTable } from './background.ts';
-import { DEFAULT_SANDBOX, launchFor, type SandboxConfig } from './sandbox.ts';
-import { killProcessTree } from './shell-platform.ts';
-
-const OUTPUT_CAP = 1_000_000;
+import { BackgroundTable, type BackgroundTableOptions } from './background.ts';
+import { DEFAULT_SANDBOX, type SandboxConfig } from './sandbox.ts';
 
 /**
  * Runs `/bin/sh -c` in the workspace root inside the OS sandbox (writes only to
  * the workspace and temp, no reads of credential directories, no network).
  * `sandbox: 'off'` runs it with the user's full access.
  */
-export const localShell = (root: string, sandbox: SandboxConfig = DEFAULT_SANDBOX): ShellCapability => {
-  const background = new BackgroundTable(root, sandbox);
+export const localShell = (
+  root: string,
+  sandbox: SandboxConfig = DEFAULT_SANDBOX,
+  backgroundOptions: BackgroundTableOptions = {},
+): ShellCapability => {
+  const background = new BackgroundTable(root, sandbox, backgroundOptions);
   return {
     spawn: (command, options) => background.start(command, options.sandbox),
     background: () => background.list(),
+    tasks: () => background.tasks(),
+    subscribeTasks: (listener) => background.subscribe(listener),
+    peekTask: (id) => background.peekTask(id),
+    readTaskOutput: (id) => background.readTaskLog(id),
+    killTask: (id) => background.killTask(id),
     killAll: () => background.killAll(),
-    exec(command, { timeoutMs, signal, sandbox: wanted }) {
-      return new Promise<ShellResult>((resolve, reject) => {
-        const launch = launchFor(root, command, wanted === 'off' ? { ...sandbox, mode: 'off' } : sandbox);
-        const child = spawn(launch.file, launch.args, {
-          cwd: root,
-          detached: true,
-          windowsHide: true,
-          stdio: ['ignore', 'pipe', 'pipe'],
-        });
-        let stdout = '';
-        let stderr = '';
-        let timedOut = false;
-        const append = (current: string, chunk: Buffer): string => (current.length >= OUTPUT_CAP ? current : current + chunk.toString('utf8'));
-        child.stdout.on('data', (chunk: Buffer) => (stdout = append(stdout, chunk)));
-        child.stderr.on('data', (chunk: Buffer) => (stderr = append(stderr, chunk)));
-        const timer = setTimeout(() => {
-          timedOut = true;
-          killProcessTree(child.pid);
-        }, timeoutMs);
-        const onAbort = (): void => killProcessTree(child.pid);
-        signal.addEventListener('abort', onAbort, { once: true });
-        child.on('error', (error) => {
-          clearTimeout(timer);
-          reject(error);
-        });
-        child.on('close', (exitCode) => {
-          clearTimeout(timer);
+    async exec(command, { timeoutMs, signal, sandbox: wanted }): Promise<ShellResult> {
+      // Foreground commands live in the same table and stream to the same log.
+      // They do not consume the explicit-background cap until timeout promotes them.
+      const entry = background.start(command, wanted, { counted: false });
+      let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<ShellResult>((resolve) => {
+        timeoutHandle = setTimeout(() => {
+          if (!entry.running || signal.aborted) return;
+          entry.counted = true;
           signal.removeEventListener('abort', onAbort);
-          resolve({ exitCode, stdout: stdout.slice(0, OUTPUT_CAP), stderr: stderr.slice(0, OUTPUT_CAP), timedOut });
-        });
+          resolve({
+            exitCode: null,
+            stdout: entry.stdoutBuffer,
+            stderr: entry.stderrBuffer,
+            timedOut: true,
+            backgroundTask: background.tasks().find((task) => task.id === `shell:${entry.id}`),
+          });
+        }, timeoutMs);
       });
+      const completed = entry.done.then((): ShellResult => ({
+        exitCode: entry.exitCode() ?? null,
+        stdout: entry.stdoutBuffer,
+        stderr: entry.stderrBuffer,
+        timedOut: false,
+      }));
+      const onAbort = (): void => entry.kill();
+      signal.addEventListener('abort', onAbort, { once: true });
+      completed.then(() => signal.removeEventListener('abort', onAbort));
+      const result = await Promise.race([completed, timeout]);
+      if (!result.timedOut && timeoutHandle !== undefined) clearTimeout(timeoutHandle);
+      return result;
     },
   };
 };

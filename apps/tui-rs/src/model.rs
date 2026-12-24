@@ -19,35 +19,25 @@ pub const APPROVAL_CHOICES: [(&str, &str, &str); 3] = [
 /// Modal choices for entering allow-all; index 0 is the recommended sandboxed flavor.
 pub const ALLOW_ALL_CHOICES: [&str; 2] = ["sandboxed", "full"];
 
-fn now_unix_ms() -> u64 {
+pub(crate) fn now_unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis() as u64)
         .unwrap_or(0)
 }
 
-fn plain_rows(text: impl AsRef<str>, tone: Tone) -> Vec<Row> {
-    let text = text.as_ref();
-    let mut rows = text
-        .lines()
-        .map(|line| Row {
-            text: line.to_string(),
-            tone,
-            kind: RowKind::Plain,
-            block_id: None,
-            duration_ms: None,
-        })
-        .collect::<Vec<_>>();
-    if text.is_empty() {
-        rows.push(Row {
-            text: String::new(),
-            tone,
-            kind: RowKind::Plain,
-            block_id: None,
-            duration_ms: None,
-        });
+fn plain_row(text: impl Into<String>, tone: Tone) -> Row {
+    Row {
+        text: text.into(),
+        tone,
+        kind: RowKind::Plain,
+        block_id: None,
+        duration_ms: None,
     }
-    rows
+}
+
+fn plain_rows(text: impl AsRef<str>, tone: Tone) -> Vec<Row> {
+    vec![plain_row(text.as_ref().to_string(), tone)]
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,13 +51,15 @@ pub enum Tone {
     Warn,
     /// A message steered into the active turn at a boundary.
     Steer,
+    Notification,
 }
 
-/// Whether a pending input targets the active turn (steer) or the next one (queue).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// User delivery intent or a read-only peer notification.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PendingKind {
     Steer,
     Queue,
+    Notification(String),
 }
 
 /// An accepted input not yet delivered to the model, shown in the dock above
@@ -83,7 +75,47 @@ pub struct PendingInput {
     pub image_names: Vec<String>,
 }
 
+fn input_ids(event: &Value) -> impl Iterator<Item = &str> {
+    event
+        .get("inputIds")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+}
+
+fn is_notification(input: &Value) -> bool {
+    str_field(input, "source") == Some("peer") && str_field(input, "intent") == Some("notification")
+}
+
+fn notification_label(input: &Value) -> String {
+    let mut label = "background task".to_owned();
+    if let Some(meta) = input.get("notification") {
+        for key in ["status", "agentName", "taskId"] {
+            if let Some(value) = str_field(meta, key) {
+                label.push_str(" · ");
+                label.push_str(value);
+            }
+        }
+    }
+    label
+}
+
+fn delivered_notification(label: &str, text: &str) -> Vec<Row> {
+    plain_rows(format!("◆ {label} · delivered\n{text}"), Tone::Notification)
+}
+
 impl PendingInput {
+    fn notification(input: &Value) -> Option<Self> {
+        Some(Self {
+            id: str_field(input, "inputId")?.to_owned(),
+            text: str_field(input, "text").unwrap_or_default().to_owned(),
+            kind: PendingKind::Notification(notification_label(input)),
+            turn_id: None,
+            image_names: Vec::new(),
+        })
+    }
+
     /// Short display id for a turn, trimmed to 8 chars.
     pub fn short_turn_id(id: &str) -> String {
         let trimmed = id.trim_start_matches("turn_").trim_start_matches('t');
@@ -210,6 +242,7 @@ pub struct AgentHistoryView {
     pub error: Option<String>,
     pub running_tools: HashSet<String>,
     pub nested_tools: HashSet<String>,
+    pub pending_notifications: Vec<PendingInput>,
     thinking_steps: ThinkingSteps,
 }
 
@@ -217,6 +250,208 @@ pub struct AgentHistoryView {
 struct PendingAgentHistory {
     id: String,
     name: String,
+    log_path: Option<String>,
+}
+
+/// Lifecycle status of a detached background task, mirroring
+/// `BackgroundTaskStatus` in `@unagent/contracts`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackgroundTaskStatus {
+    Running,
+    Completed,
+    Failed,
+    Killed,
+}
+
+impl BackgroundTaskStatus {
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "completed" => Self::Completed,
+            "failed" => Self::Failed,
+            "killed" => Self::Killed,
+            _ => Self::Running,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Killed => "killed",
+        }
+    }
+}
+
+/// One background execution record projected from snapshot/events.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessTask {
+    pub id: String,
+    pub command: String,
+    pub status: String,
+    pub exit_code: Option<i64>,
+    pub started_at: u64,
+    pub finished_at: Option<u64>,
+    pub pid: Option<u64>,
+    pub log_path: Option<String>,
+    pub orphaned: bool,
+}
+
+impl ProcessTask {
+    fn from_value(value: &Value) -> Option<Self> {
+        Some(Self {
+            id: str_field(value, "id")?.to_string(),
+            command: str_field(value, "command").unwrap_or("").to_string(),
+            status: str_field(value, "status").unwrap_or("running").to_string(),
+            exit_code: value.get("exitCode").and_then(Value::as_i64),
+            started_at: value.get("startedAt").and_then(Value::as_u64).unwrap_or(0),
+            finished_at: value.get("finishedAt").and_then(Value::as_u64),
+            pid: value.get("pid").and_then(Value::as_u64),
+            log_path: value
+                .get("logPath")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            orphaned: value
+                .get("orphaned")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        })
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.status == "running"
+    }
+
+    pub fn age_ms(&self, now_ms: u64) -> u64 {
+        self.finished_at
+            .unwrap_or(now_ms)
+            .saturating_sub(self.started_at)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DetailTaskRow {
+    Agent(BackgroundTask),
+    Process(ProcessTask),
+}
+
+impl DetailTaskRow {
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Agent(task) => &task.id,
+            Self::Process(task) => &task.id,
+        }
+    }
+
+    pub fn title(&self) -> &str {
+        match self {
+            Self::Agent(task) => &task.name,
+            Self::Process(task) => &task.command,
+        }
+    }
+
+    pub fn status(&self) -> &str {
+        match self {
+            Self::Agent(task) => task.status.as_str(),
+            Self::Process(task) => &task.status,
+        }
+    }
+
+    pub fn age_ms(&self, now_ms: u64) -> u64 {
+        match self {
+            Self::Agent(task) => task.elapsed_ms(now_ms),
+            Self::Process(task) => task.age_ms(now_ms),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct TaskViewEntry {
+    pub agent_id: String,
+    pub row: DetailTaskRow,
+}
+
+#[derive(Debug, Clone)]
+pub struct TaskViewGroup {
+    pub agent_id: String,
+    pub name: String,
+    pub depth: usize,
+    pub entries: Vec<DetailTaskRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackgroundTask {
+    pub id: String,
+    pub name: String,
+    pub parent_session_id: String,
+    pub child_session_id: String,
+    pub status: BackgroundTaskStatus,
+    /// Epoch milliseconds.
+    pub started_at: u64,
+    pub finished_at: Option<u64>,
+    pub has_result: bool,
+}
+
+impl BackgroundTask {
+    fn from_snapshot(value: &Value) -> Option<Self> {
+        let id = str_field(value, "id")?.to_string();
+        Some(Self {
+            id,
+            name: str_field(value, "name").unwrap_or("agent").to_string(),
+            parent_session_id: str_field(value, "parentSessionId")
+                .unwrap_or("")
+                .to_string(),
+            child_session_id: str_field(value, "childSessionId").unwrap_or("").to_string(),
+            status: BackgroundTaskStatus::parse(str_field(value, "status").unwrap_or("running")),
+            started_at: value.get("startedAt").and_then(Value::as_u64).unwrap_or(0),
+            finished_at: value.get("finishedAt").and_then(Value::as_u64),
+            has_result: value
+                .get("hasResult")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        })
+    }
+
+    fn from_event(value: &Value, parent_session_id: &str) -> Option<Self> {
+        let id = str_field(value, "taskId")?.to_string();
+        Some(Self {
+            id,
+            name: str_field(value, "agentName").unwrap_or("agent").to_string(),
+            parent_session_id: parent_session_id.to_string(),
+            child_session_id: str_field(value, "childSessionId").unwrap_or("").to_string(),
+            status: BackgroundTaskStatus::parse(str_field(value, "status").unwrap_or("running")),
+            started_at: value.get("startedAt").and_then(Value::as_u64).unwrap_or(0),
+            finished_at: value.get("finishedAt").and_then(Value::as_u64),
+            // The event carries `result`/`error` only on terminal records.
+            has_result: value.get("result").is_some() || value.get("error").is_some(),
+        })
+    }
+
+    /// Live elapsed time for running tasks; total runtime for terminal ones.
+    pub fn elapsed_ms(&self, now_ms: u64) -> u64 {
+        let end = self.finished_at.unwrap_or(now_ms);
+        end.saturating_sub(self.started_at)
+    }
+}
+
+/// Compact relative age label: `now`, `12s`, `3m`, `2h`, `1d`.
+pub fn format_task_age(ms: u64) -> String {
+    let seconds = ms / 1_000;
+    if seconds < 1 {
+        return "now".to_string();
+    }
+    if seconds < 60 {
+        return format!("{seconds}s");
+    }
+    let minutes = seconds / 60;
+    if minutes < 60 {
+        return format!("{minutes}m");
+    }
+    let hours = minutes / 60;
+    if hours < 24 {
+        return format!("{hours}h");
+    }
+    format!("{}d", hours / 24)
 }
 
 #[derive(Debug, Clone)]
@@ -495,8 +730,26 @@ pub struct App {
     pub agent_picker_index: usize,
     pub agent_panel_offset: usize,
     pub agent_panel_tab: String,
+    /// Detached agent background records shown in the agent detail column.
+    pub background_tasks: Vec<BackgroundTask>,
+    /// Live shell/process tasks for the root session.
+    pub process_tasks: Vec<ProcessTask>,
+    /// Live shell/process tasks keyed by owner agent session id.
+    pub agent_process_tasks: HashMap<String, Vec<ProcessTask>>,
+    pub tasks_offset: usize,
+    /// Master-detail focus: false = agent list, true = right task list.
+    pub agent_detail_focus: bool,
+    pub agent_detail_task: usize,
+    /// Independent right-side task tree panel.
+    pub task_view_open: bool,
+    pub task_view_selection: usize,
+    pub task_view_scroll: usize,
+    pub task_view_anchor: Option<String>,
+    pub task_view_close_rect: Option<ratatui::layout::Rect>,
     pub agent_history: Option<AgentHistoryView>,
     pending_agent_history: HashMap<u64, PendingAgentHistory>,
+    pending_process_tasks: HashMap<u64, String>,
+    pending_process_output: HashMap<u64, PendingAgentHistory>,
     /// `agent.send` RPC ids awaiting acknowledgement, with the drafted text to restore on error.
     pending_agent_sends: HashMap<u64, String>,
     /// Server advertised the `session.steer` capability (newer daemon).
@@ -611,12 +864,19 @@ impl App {
             upgrade_status: None,
             transcript_render_cache: None,
             commands: Vec::new(),
-            client_commands: vec![json!({
-                "name": "image",
-                "description": "Attach local images (png/jpeg/webp/gif) to the next message",
-                "argumentHint": "<path> [path ...]",
-                "selection": "run",
-            })],
+            client_commands: vec![
+                json!({
+                    "name": "image",
+                    "description": "Attach local images (png/jpeg/webp/gif) to the next message",
+                    "argumentHint": "<path> [path ...]",
+                    "selection": "run",
+                }),
+                json!({
+                    "name": "task-view",
+                    "description": "Open the right-side task tree grouped by agent",
+                    "selection": "run",
+                }),
+            ],
             agents: Vec::new(),
             running_tools: HashSet::new(),
             nested_tools: HashSet::new(),
@@ -633,8 +893,21 @@ impl App {
             agent_picker_index: 0,
             agent_panel_offset: 0,
             agent_panel_tab: "subagents".to_string(),
+            background_tasks: Vec::new(),
+            process_tasks: Vec::new(),
+            agent_process_tasks: HashMap::new(),
+            tasks_offset: 0,
+            agent_detail_focus: false,
+            agent_detail_task: 0,
+            task_view_open: false,
+            task_view_selection: 0,
+            task_view_scroll: 0,
+            task_view_anchor: None,
+            task_view_close_rect: None,
             agent_history: None,
             pending_agent_history: HashMap::new(),
+            pending_process_tasks: HashMap::new(),
+            pending_process_output: HashMap::new(),
             pending_agent_sends: HashMap::new(),
             steer_capable: false,
             pending_inputs: Vec::new(),
@@ -693,23 +966,19 @@ impl App {
     pub fn push_line(&mut self, text: impl Into<String>, tone: Tone) {
         let text = text.into();
         for line in text.lines() {
-            self.rows.push(Row {
-                text: line.to_string(),
-                tone,
-                kind: RowKind::Plain,
-                block_id: None,
-                duration_ms: None,
-            });
+            self.rows.push(plain_row(line, tone));
         }
         if text.is_empty() {
-            self.rows.push(Row {
-                text: String::new(),
-                tone,
-                kind: RowKind::Plain,
-                block_id: None,
-                duration_ms: None,
-            });
+            self.rows.push(plain_row(String::new(), tone));
         }
+        self.prune_rows();
+    }
+
+    /// A submitted message is one logical transcript row even when it contains
+    /// line breaks; splitting it would make the renderer insert a row gap
+    /// between the copied lines.
+    fn push_multiline_row(&mut self, text: impl Into<String>, tone: Tone) {
+        self.rows.push(plain_row(text, tone));
         self.prune_rows();
     }
 
@@ -762,6 +1031,33 @@ impl App {
                     self.upsert_agent(agent, change);
                 }
             }
+            "session.processTasks" => {
+                if params.get("sessionId").and_then(Value::as_str) == Some(self.session_id.as_str())
+                {
+                    self.process_tasks = params
+                        .get("tasks")
+                        .and_then(Value::as_array)
+                        .map(|items| items.iter().filter_map(ProcessTask::from_value).collect())
+                        .unwrap_or_default();
+                }
+            }
+            "agent.processTasks" => {
+                let for_session = params.get("sessionId").and_then(Value::as_str);
+                if for_session.is_none_or(|id| id == self.session_id) {
+                    if let Some(agent_id) = params
+                        .get("subagent")
+                        .and_then(|agent| agent.get("sessionId"))
+                        .and_then(Value::as_str)
+                    {
+                        let tasks = params
+                            .get("tasks")
+                            .and_then(Value::as_array)
+                            .map(|items| items.iter().filter_map(ProcessTask::from_value).collect())
+                            .unwrap_or_default();
+                        self.agent_process_tasks.insert(agent_id.to_string(), tasks);
+                    }
+                }
+            }
             "server.upgrading" => {
                 let version = params
                     .get("to")
@@ -790,24 +1086,49 @@ impl App {
     /// the kernel already decides whether the turn can continue.
     fn apply_compact(&mut self, params: Value) {
         let progress = params.get("progress").cloned().unwrap_or(Value::Null);
-        let phase = progress.get("phase").and_then(Value::as_str).unwrap_or("").to_string();
-        let text = progress.get("text").and_then(Value::as_str).unwrap_or("").to_string();
+        let phase = progress
+            .get("phase")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let text = progress
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         let source_tokens = progress.get("sourceTokens").and_then(Value::as_u64);
         let output_tokens = progress.get("outputTokens").and_then(Value::as_u64);
         match phase.as_str() {
-            "done" => { self.push_line(format!("✓ Compaction complete — {text}"), Tone::Ok); self.compact = None; }
-            "failed" => { self.push_line(format!("✗ Compaction failed — {text}"), Tone::Error); self.compact = None; }
-            "skipped" => { self.push_line(format!("Compaction skipped — {text}"), Tone::Dim); self.compact = None; }
+            "done" => {
+                self.push_line(format!("✓ Compaction complete — {text}"), Tone::Ok);
+                self.compact = None;
+            }
+            "failed" => {
+                self.push_line(format!("✗ Compaction failed — {text}"), Tone::Error);
+                self.compact = None;
+            }
+            "skipped" => {
+                self.push_line(format!("Compaction skipped — {text}"), Tone::Dim);
+                self.compact = None;
+            }
             "start" | "summarizing" => {
                 let now = Instant::now();
                 if let Some(state) = self.compact.as_mut() {
                     state.phase = phase;
-                    if !text.is_empty() { state.text = text; }
+                    if !text.is_empty() {
+                        state.text = text;
+                    }
                     state.source_tokens = source_tokens.or(state.source_tokens);
                     state.output_tokens = output_tokens.or(state.output_tokens);
                     state.updated_at = now;
                 } else {
-                    self.compact = Some(CompactProgressState { phase, text, source_tokens, output_tokens, updated_at: now });
+                    self.compact = Some(CompactProgressState {
+                        phase,
+                        text,
+                        source_tokens,
+                        output_tokens,
+                        updated_at: now,
+                    });
                 }
             }
             _ => {}
@@ -859,6 +1180,7 @@ impl App {
         // Attachment refs are session-scoped on the daemon. A genuinely new or
         // switched session must not inherit staged images from the previous one.
         if !self.session_id.is_empty() && new_session_id != self.session_id {
+            self.pending_inputs.clear();
             self.pending_attachments.clear();
             self.attachment_uploads.clear();
         }
@@ -899,6 +1221,33 @@ impl App {
 
         let mut replayed_events = false;
         if let Some(snapshot) = result.get("snapshot").filter(|v| !v.is_null()) {
+            self.pending_inputs
+                .retain(|item| !matches!(item.kind, PendingKind::Notification(_)));
+            if let Some(pending) = snapshot
+                .get("pendingNotifications")
+                .and_then(Value::as_array)
+            {
+                self.pending_inputs
+                    .extend(pending.iter().filter_map(PendingInput::notification));
+            }
+            // The snapshot is authoritative for the session's durable task
+            // records; an absent field (older daemon) yields an empty list.
+            self.background_tasks = snapshot
+                .get("backgroundTasks")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(BackgroundTask::from_snapshot)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            self.clamp_task_offset();
+            self.process_tasks = snapshot
+                .get("processTasks")
+                .and_then(Value::as_array)
+                .map(|items| items.iter().filter_map(ProcessTask::from_value).collect())
+                .unwrap_or_default();
             if let Some(usage) = snapshot.get("usage") {
                 self.apply_usage(usage);
             }
@@ -1039,7 +1388,10 @@ impl App {
         self.reasoning_tokens = usage.get("reasoning").and_then(Value::as_u64).unwrap_or(0);
         self.cache_read = usage.get("cached").and_then(Value::as_u64).unwrap_or(0);
         self.cache_base = usage.get("cacheBase").and_then(Value::as_u64).unwrap_or(0);
-        self.timed_output = usage.get("timedOutput").and_then(Value::as_u64).unwrap_or(0);
+        self.timed_output = usage
+            .get("timedOutput")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
         self.output_generation_ms = usage
             .get("outputGenerationMs")
             .and_then(Value::as_u64)
@@ -1073,6 +1425,10 @@ impl App {
 
     fn rows_from_snapshot_item(item: &Value) -> Vec<Row> {
         match item.get("kind").and_then(Value::as_str) {
+            Some("notification") => delivered_notification(
+                &notification_label(item),
+                str_field(item, "text").unwrap_or_default(),
+            ),
             Some("user") => plain_rows(
                 format!(
                     "❯ {}",
@@ -1144,13 +1500,36 @@ impl App {
     /// one dim line per image when the message carried attachments.
     fn push_accepted_user_echo(&mut self, text: &str, image_names: &[String]) {
         if text.is_empty() && !image_names.is_empty() {
-            self.push_line(format!("❯ 📎 {}", image_names.join(", ")), Tone::User);
+            self.push_multiline_row(format!("❯ 📎 {}", image_names.join(", ")), Tone::User);
             return;
         }
-        self.push_line(format!("❯ {text}"), Tone::User);
+        self.push_multiline_row(format!("❯ {text}"), Tone::User);
         for name in image_names {
             self.push_line(format!("   📎 {name}"), Tone::Dim);
         }
+    }
+
+    /// Returns whether a user steer was injected (notifications never get the steer footer).
+    fn deliver_pending_inputs(&mut self, event: &Value, steered: bool) -> bool {
+        let mut user_steered = false;
+        for id in input_ids(event) {
+            let Some(pos) = self.pending_inputs.iter().position(|item| item.id == id) else {
+                continue;
+            };
+            let item = self.pending_inputs.remove(pos);
+            match &item.kind {
+                PendingKind::Notification(label) => {
+                    self.rows.extend(delivered_notification(label, &item.text))
+                }
+                _ if steered => {
+                    self.push_multiline_row(format!("↳ {}", item.display_text()), Tone::Steer);
+                    user_steered = true;
+                }
+                _ => self.push_multiline_row(format!("❯ {}", item.display_text()), Tone::User),
+            }
+        }
+        self.prune_rows();
+        user_steered
     }
 
     fn apply_event(&mut self, event: &Value) {
@@ -1211,6 +1590,11 @@ impl App {
             "presentation/changed" => {
                 if let Some(presentation) = event.get("presentation").and_then(Value::as_str) {
                     self.presentation = Some(presentation.to_string());
+                }
+            }
+            "input/accepted" if is_notification(event) => {
+                if let Some(input) = PendingInput::notification(event) {
+                    self.pending_inputs.push(input);
                 }
             }
             "input/accepted" => {
@@ -1275,20 +1659,7 @@ impl App {
                     .and_then(Value::as_str)
                     .map(PendingInput::short_turn_id)
                     .unwrap_or_default();
-                let mut injected = Vec::new();
-                if let Some(ids) = event.get("inputIds").and_then(Value::as_array) {
-                    for id in ids.iter().filter_map(Value::as_str) {
-                        if let Some(pos) = self.pending_inputs.iter().position(|item| item.id == id)
-                        {
-                            let item = self.pending_inputs.remove(pos);
-                            injected.push(item);
-                        }
-                    }
-                }
-                for item in &injected {
-                    self.push_line(format!("↳ {}", item.display_text()), Tone::Steer);
-                }
-                if !injected.is_empty() {
+                if self.deliver_pending_inputs(event, true) {
                     self.push_line(
                         format!("   └ 已注入当前 turn {turn_short} · 下一步模型请求生效"),
                         Tone::Dim,
@@ -1304,17 +1675,7 @@ impl App {
                 if let Some(turn) = event.get("turnId").and_then(Value::as_str) {
                     self.current_turn_id = Some(turn.to_string());
                 }
-                // Queued/deferred inputs are only now bound to a turn; render
-                // their user row at this point so ordering stays correct.
-                if let Some(ids) = event.get("inputIds").and_then(Value::as_array) {
-                    for id in ids.iter().filter_map(Value::as_str) {
-                        if let Some(pos) = self.pending_inputs.iter().position(|item| item.id == id)
-                        {
-                            let item = self.pending_inputs.remove(pos);
-                            self.push_line(format!("❯ {}", item.display_text()), Tone::User);
-                        }
-                    }
-                }
+                self.deliver_pending_inputs(event, false);
             }
             "step/started" => {
                 self.clear_stream_reasoning();
@@ -1486,9 +1847,28 @@ impl App {
                 let id = str_field(event, "requestId").unwrap_or_default();
                 self.resolve_user_input(id);
             }
+            "background/task" => self.apply_background_task(event),
             "session/resumed" => self.push_line("· session resumed", Tone::Dim),
             _ => {}
         }
+    }
+
+    /// Upserts a lifecycle record from a parent-log `background/task` event.
+    /// Snapshot records use `name`; events use `agentName` and omit the parent.
+    fn apply_background_task(&mut self, event: &Value) {
+        let Some(task) = BackgroundTask::from_event(event, &self.session_id) else {
+            return;
+        };
+        if let Some(existing) = self
+            .background_tasks
+            .iter_mut()
+            .find(|item| item.id == task.id)
+        {
+            *existing = task;
+        } else {
+            self.background_tasks.push(task);
+        }
+        self.clamp_task_offset();
     }
 
     pub fn insert_char(&mut self, c: char) {
@@ -1781,6 +2161,393 @@ impl App {
             .collect()
     }
 
+    pub fn panel_count(&self) -> usize {
+        self.panel_agents().len()
+    }
+
+    pub fn has_panel_items(&self) -> bool {
+        !self.agents.is_empty()
+            || self
+                .background_tasks
+                .iter()
+                .any(|task| task.status == BackgroundTaskStatus::Running)
+            || self.process_tasks.iter().any(ProcessTask::is_running)
+            || self
+                .agent_process_tasks
+                .values()
+                .any(|tasks| tasks.iter().any(ProcessTask::is_running))
+    }
+
+    pub fn has_running_tasks(&self) -> bool {
+        self.background_tasks
+            .iter()
+            .any(|task| task.status == BackgroundTaskStatus::Running)
+            || self.process_tasks.iter().any(ProcessTask::is_running)
+            || self
+                .agent_process_tasks
+                .values()
+                .any(|tasks| tasks.iter().any(ProcessTask::is_running))
+    }
+
+    /// Tasks owned by an agent session: its own detached run plus runs it spawned.
+    pub fn detail_tasks(&self, agent_id: &str) -> Vec<&BackgroundTask> {
+        self.background_tasks
+            .iter()
+            .filter(|task| task.child_session_id == agent_id || task.parent_session_id == agent_id)
+            .collect()
+    }
+
+    pub fn clamp_task_offset(&mut self) {
+        let max_offset = self.background_tasks.len().saturating_sub(1);
+        self.tasks_offset = self.tasks_offset.min(max_offset);
+    }
+
+    pub fn process_tasks_for(&self, agent_id: &str) -> Vec<ProcessTask> {
+        if agent_id == self.session_id {
+            self.process_tasks.clone()
+        } else {
+            self.agent_process_tasks
+                .get(agent_id)
+                .cloned()
+                .unwrap_or_default()
+        }
+    }
+
+    pub fn detail_rows(&self, agent_id: &str) -> Vec<DetailTaskRow> {
+        let mut rows = self
+            .detail_tasks(agent_id)
+            .into_iter()
+            .map(|task| DetailTaskRow::Agent(task.clone()))
+            .collect::<Vec<_>>();
+        rows.extend(
+            self.process_tasks_for(agent_id)
+                .into_iter()
+                .map(DetailTaskRow::Process),
+        );
+        rows.sort_by_key(|row| match row {
+            DetailTaskRow::Agent(task) => task.started_at,
+            DetailTaskRow::Process(task) => task.started_at,
+        });
+        rows
+    }
+
+    pub fn task_view_groups(&self) -> Vec<TaskViewGroup> {
+        let mut groups: Vec<TaskViewGroup> = Vec::new();
+        let mut seen = HashSet::new();
+        let add_group = |groups: &mut Vec<TaskViewGroup>,
+                         seen: &mut HashSet<String>,
+                         id: String,
+                         name: String,
+                         depth: usize| {
+            if seen.insert(id.clone()) {
+                groups.push(TaskViewGroup {
+                    agent_id: id,
+                    name,
+                    depth,
+                    entries: Vec::new(),
+                });
+            }
+        };
+
+        if !self.session_id.is_empty() {
+            add_group(
+                &mut groups,
+                &mut seen,
+                self.session_id.clone(),
+                "main".to_string(),
+                0,
+            );
+        }
+        for agent in &self.agents {
+            let reference = Self::agent_reference(agent);
+            let Some(id) = reference.get("sessionId").and_then(Value::as_str) else {
+                continue;
+            };
+            let name = reference
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("agent");
+            let depth = reference.get("depth").and_then(Value::as_u64).unwrap_or(1) as usize;
+            add_group(
+                &mut groups,
+                &mut seen,
+                id.to_string(),
+                name.to_string(),
+                depth,
+            );
+        }
+
+        let mut assigned = HashSet::new();
+        for group in &mut groups {
+            for task in &self.background_tasks {
+                if task.child_session_id == group.agent_id {
+                    group.entries.push(DetailTaskRow::Agent(task.clone()));
+                    assigned.insert(task.id.clone());
+                }
+            }
+            for task in self.process_tasks_for(&group.agent_id) {
+                group.entries.push(DetailTaskRow::Process(task));
+            }
+        }
+
+        // Tasks whose owner agent has already left the tree still get a stable group.
+        let mut orphan_agents: Vec<String> = Vec::new();
+        for task in &self.background_tasks {
+            if !assigned.contains(&task.id) && !seen.contains(&task.child_session_id) {
+                orphan_agents.push(task.child_session_id.clone());
+            }
+        }
+        for agent_id in self.agent_process_tasks.keys() {
+            if !seen.contains(agent_id) {
+                orphan_agents.push(agent_id.clone());
+            }
+        }
+        for agent_id in orphan_agents.into_iter().collect::<HashSet<_>>() {
+            let mut entries = Vec::new();
+            for task in &self.background_tasks {
+                if task.child_session_id == agent_id {
+                    entries.push(DetailTaskRow::Agent(task.clone()));
+                }
+            }
+            entries.extend(
+                self.process_tasks_for(&agent_id)
+                    .into_iter()
+                    .map(DetailTaskRow::Process),
+            );
+            groups.push(TaskViewGroup {
+                agent_id,
+                name: "closed agent".to_string(),
+                depth: 1,
+                entries,
+            });
+        }
+
+        for group in &mut groups {
+            group.entries.retain(|row| row.status() == "running");
+            group.entries.sort_by_key(|row| match row {
+                DetailTaskRow::Agent(task) => task.started_at,
+                DetailTaskRow::Process(task) => task.started_at,
+            });
+        }
+        groups.retain(|group| !group.entries.is_empty());
+        groups
+    }
+
+    pub fn task_view_entries(&self) -> Vec<TaskViewEntry> {
+        self.task_view_groups()
+            .into_iter()
+            .flat_map(|group| {
+                group.entries.into_iter().map(move |row| TaskViewEntry {
+                    agent_id: group.agent_id.clone(),
+                    row,
+                })
+            })
+            .collect()
+    }
+
+    pub fn open_task_view(&mut self, anchor_agent: Option<String>) {
+        self.task_view_open = true;
+        self.task_view_anchor = anchor_agent;
+        self.task_view_scroll = 0;
+        let agent_ids = self
+            .agents
+            .iter()
+            .filter_map(|agent| {
+                Self::agent_reference(agent)
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .collect::<Vec<_>>();
+        for agent_id in agent_ids {
+            self.request_process_tasks(&agent_id);
+        }
+        let session_id = self.session_id.clone();
+        self.request_process_tasks(&session_id);
+        let entries = self.task_view_entries();
+        if let Some(agent_id) = self.task_view_anchor.clone() {
+            let first = entries.iter().position(|entry| entry.agent_id == agent_id);
+            self.task_view_selection = first.unwrap_or(0);
+        } else {
+            self.task_view_selection = self
+                .task_view_selection
+                .min(entries.len().saturating_sub(1));
+        }
+    }
+
+    pub fn close_task_view(&mut self) {
+        self.task_view_open = false;
+        self.task_view_close_rect = None;
+    }
+
+    pub fn move_task_view_selection(&mut self, delta: isize) {
+        let count = self.task_view_entries().len();
+        if count == 0 {
+            self.task_view_selection = 0;
+            return;
+        }
+        let next = self.task_view_selection as isize + delta;
+        self.task_view_selection = next.clamp(0, count as isize - 1) as usize;
+    }
+
+    pub fn selected_task_view_entry(&self) -> Option<TaskViewEntry> {
+        self.task_view_entries()
+            .get(self.task_view_selection)
+            .cloned()
+    }
+
+    pub fn kill_selected_task_view_entry(&mut self) {
+        let Some(entry) = self.selected_task_view_entry() else {
+            return;
+        };
+        match entry.row {
+            DetailTaskRow::Process(task) => {
+                self.send_rpc(
+                    "processTask.kill",
+                    json!({
+                        "sessionId": self.session_id,
+                        "agentId": entry.agent_id,
+                        "id": task.id,
+                    }),
+                );
+            }
+            DetailTaskRow::Agent(task) => {
+                self.send_rpc(
+                    "backgroundTask.kill",
+                    json!({
+                        "sessionId": self.session_id,
+                        "id": task.id,
+                    }),
+                );
+            }
+        }
+    }
+
+    pub fn request_process_tasks(&mut self, agent_id: &str) {
+        if self.session_id.is_empty() {
+            return;
+        }
+        let id = self.send_rpc(
+            "processTask.list",
+            json!({ "sessionId": self.session_id, "agentId": agent_id }),
+        );
+        self.pending_process_tasks.insert(id, agent_id.to_string());
+    }
+
+    pub fn open_selected_task_view_entry(&mut self) {
+        let Some(entry) = self.selected_task_view_entry() else {
+            return;
+        };
+        match entry.row {
+            DetailTaskRow::Agent(task) => {
+                self.open_agent_history(task.child_session_id.clone(), task.name.clone());
+            }
+            DetailTaskRow::Process(task) => {
+                self.open_process_output(task, &entry.agent_id);
+            }
+        }
+    }
+
+    pub fn kill_selected_detail_task(&mut self, agent_id: &str) {
+        let Some(row) = self
+            .detail_rows(agent_id)
+            .get(self.agent_detail_task)
+            .cloned()
+        else {
+            return;
+        };
+        match row {
+            DetailTaskRow::Process(task) => {
+                self.send_rpc(
+                    "processTask.kill",
+                    json!({ "sessionId": self.session_id, "agentId": agent_id, "id": task.id }),
+                );
+            }
+            DetailTaskRow::Agent(task) => {
+                self.send_rpc(
+                    "backgroundTask.kill",
+                    json!({ "sessionId": self.session_id, "id": task.id }),
+                );
+            }
+        }
+    }
+
+    pub fn leave_agent_tasks(&mut self) {
+        self.agent_detail_focus = false;
+    }
+
+    pub fn move_detail_task(&mut self, delta: isize, agent_id: &str) {
+        let count = self.detail_rows(agent_id).len();
+        if count == 0 {
+            self.agent_detail_task = 0;
+            return;
+        }
+        let next = self.agent_detail_task as isize + delta;
+        self.agent_detail_task = next.clamp(0, count as isize - 1) as usize;
+    }
+
+    pub fn open_selected_detail_task(&mut self, agent_id: &str) {
+        let Some(row) = self
+            .detail_rows(agent_id)
+            .get(self.agent_detail_task)
+            .cloned()
+        else {
+            return;
+        };
+        match row {
+            DetailTaskRow::Agent(task) => {
+                self.open_agent_history(task.child_session_id.clone(), task.name.clone());
+            }
+            DetailTaskRow::Process(task) => {
+                self.open_process_output(task, agent_id);
+            }
+        }
+    }
+
+    fn open_process_output(&mut self, task: ProcessTask, owner_id: &str) {
+        let request_id = self.send_rpc(
+            "processTask.output",
+            json!({ "sessionId": self.session_id, "agentId": owner_id, "id": task.id }),
+        );
+        self.pending_process_output.insert(
+            request_id,
+            PendingAgentHistory {
+                id: task.id.clone(),
+                name: task.command.clone(),
+                log_path: task.log_path.clone(),
+            },
+        );
+        self.agent_history = Some(AgentHistoryView {
+            id: task.id,
+            name: task.command,
+            rows: vec![Row {
+                text: "Loading process output…".to_string(),
+                tone: Tone::Dim,
+                kind: RowKind::Plain,
+                block_id: None,
+                duration_ms: None,
+            }],
+            scroll: 0,
+            error: None,
+            running_tools: HashSet::new(),
+            nested_tools: HashSet::new(),
+            pending_notifications: Vec::new(),
+            thinking_steps: ThinkingSteps::default(),
+        });
+        self.agent_picker_open = false;
+        self.agent_detail_focus = false;
+    }
+
+    pub fn selected_panel_agent_id(&self) -> String {
+        if self.agent_picker_index == 0 {
+            return self.session_id.clone();
+        }
+        self.panel_agents()
+            .get(self.agent_picker_index.saturating_sub(1))
+            .map(|agent| Self::agent_id(agent).to_string())
+            .unwrap_or_else(|| self.session_id.clone())
+    }
+
     fn upsert_agent(&mut self, agent: Value, change: &str) {
         let id = Self::agent_id(&agent).to_string();
         if change == "closed" {
@@ -1845,7 +2612,7 @@ impl App {
     }
 
     fn clamp_agent_selection(&mut self) {
-        let count = self.panel_agents().len();
+        let count = self.panel_count();
         self.agent_picker_index = self.agent_picker_index.min(count);
         let max_offset = count.saturating_sub(AGENT_PANEL_WINDOW);
         self.agent_panel_offset = self.agent_panel_offset.min(max_offset);
@@ -2777,19 +3544,16 @@ impl App {
     }
 
     pub fn open_agent_picker(&mut self) {
-        if self.agents.is_empty() {
+        if !self.has_panel_items() {
             return;
         }
-        let has_active_tab = !self.panel_agents().is_empty();
-        if !has_active_tab {
-            self.agent_panel_tab = if self.agent_panel_tab == "subagents" {
-                "agents".to_string()
-            } else {
-                "subagents".to_string()
-            };
+        if self.panel_count() == 0 && !self.agents.is_empty() {
+            self.agent_panel_tab = "subagents".to_string();
         }
-        let count = self.panel_agents().len();
+        let count = self.panel_count();
         self.agent_picker_open = true;
+        self.agent_detail_focus = false;
+        self.agent_detail_task = 0;
         // From main, start on the first agent. From an agent view, start on main so
         // one Enter returns to the root transcript.
         self.agent_picker_index = if self.agent_history.is_some() {
@@ -2817,22 +3581,27 @@ impl App {
         } else {
             "agents".to_string()
         };
-        let count = self.panel_agents().len();
+        self.agent_detail_focus = false;
+        self.agent_detail_task = 0;
+        let count = self.panel_count();
         self.agent_picker_index = self.agent_picker_index.min(count);
         self.agent_panel_offset = 0;
         self.follow_agent_selection();
     }
 
     pub fn move_agent_selection(&mut self, delta: isize) {
-        let count = self.panel_agents().len();
+        let count = self.panel_count();
         let next = self.agent_picker_index as isize + delta;
         self.agent_picker_index = next.clamp(0, count as isize) as usize;
+        self.agent_detail_task = 0;
+        let agent_id = self.selected_panel_agent_id();
+        self.request_process_tasks(&agent_id);
         self.follow_agent_selection();
     }
 
     fn follow_agent_selection(&mut self) {
         let agent_index = self.agent_picker_index.saturating_sub(1);
-        let count = self.panel_agents().len();
+        let count = self.panel_count();
         if self.agent_picker_index == 0 {
             return;
         }
@@ -2851,12 +3620,15 @@ impl App {
             self.agent_picker_open = false;
             return;
         }
-        let Some(agent) = self
-            .panel_agents()
-            .get(self.agent_picker_index.saturating_sub(1))
-            .copied()
-            .cloned()
-        else {
+        let row_index = self.agent_picker_index.saturating_sub(1);
+        if self.agent_panel_tab == "tasks" {
+            let Some(task) = self.background_tasks.get(row_index).cloned() else {
+                return;
+            };
+            self.open_agent_history(task.child_session_id.clone(), task.name.clone());
+            return;
+        }
+        let Some(agent) = self.panel_agents().get(row_index).copied().cloned() else {
             return;
         };
         let reference = Self::agent_reference(&agent);
@@ -2868,19 +3640,25 @@ impl App {
             .and_then(Value::as_str)
             .unwrap_or("agent")
             .to_string();
-        let id = self.send_rpc(
+        self.open_agent_history(agent_id.to_string(), name);
+    }
+
+    /// Opens the agent output view for a child session and requests its history.
+    fn open_agent_history(&mut self, agent_id: String, name: String) {
+        let request_id = self.send_rpc(
             "agent.history",
             json!({ "sessionId": self.session_id, "agentId": agent_id }),
         );
         self.pending_agent_history.insert(
-            id,
+            request_id,
             PendingAgentHistory {
-                id: agent_id.to_string(),
+                id: agent_id.clone(),
                 name: name.clone(),
+                log_path: None,
             },
         );
         self.agent_history = Some(AgentHistoryView {
-            id: agent_id.to_string(),
+            id: agent_id,
             name,
             rows: vec![Row {
                 text: "Loading agent output…".to_string(),
@@ -2893,6 +3671,7 @@ impl App {
             error: None,
             running_tools: HashSet::new(),
             nested_tools: HashSet::new(),
+            pending_notifications: Vec::new(),
             thinking_steps: ThinkingSteps::default(),
         });
         self.agent_picker_open = false;
@@ -2997,6 +3776,10 @@ impl App {
         // `attachment.put` before the refs can be submitted.
         if name == "image" {
             self.run_image_command(args);
+            return;
+        }
+        if name == "task-view" {
+            self.open_task_view(None);
             return;
         }
         if self.session_id.is_empty() {
@@ -3221,6 +4004,86 @@ impl App {
             }
             return;
         }
+        if let Some(pending) = self.pending_process_output.remove(&id) {
+            if let Some(error) = message.get("error") {
+                self.agent_history = Some(AgentHistoryView {
+                    id: pending.id,
+                    name: pending.name,
+                    rows: Vec::new(),
+                    scroll: 0,
+                    error: Some(format!("process output failed: {error}")),
+                    running_tools: HashSet::new(),
+                    nested_tools: HashSet::new(),
+                    pending_notifications: Vec::new(),
+                    thinking_steps: ThinkingSteps::default(),
+                });
+                return;
+            }
+            let result = message.get("result");
+            let output = result
+                .and_then(|value| value.get("output"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let log_path = result
+                .and_then(|value| value.get("logPath"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or(pending.log_path);
+            let mut rows = Vec::new();
+            if let Some(path) = log_path {
+                rows.push(Row {
+                    text: format!("log: {path}"),
+                    tone: Tone::Dim,
+                    kind: RowKind::Plain,
+                    block_id: None,
+                    duration_ms: None,
+                });
+            }
+            if output.trim().is_empty() {
+                rows.push(Row {
+                    text: "No output yet.".to_string(),
+                    tone: Tone::Dim,
+                    kind: RowKind::Plain,
+                    block_id: None,
+                    duration_ms: None,
+                });
+            } else {
+                rows.extend(output.lines().map(|line| Row {
+                    text: line.to_string(),
+                    tone: Tone::Normal,
+                    kind: RowKind::Plain,
+                    block_id: None,
+                    duration_ms: None,
+                }));
+            }
+            self.agent_history = Some(AgentHistoryView {
+                id: pending.id,
+                name: pending.name,
+                rows,
+                scroll: 0,
+                error: None,
+                running_tools: HashSet::new(),
+                nested_tools: HashSet::new(),
+                pending_notifications: Vec::new(),
+                thinking_steps: ThinkingSteps::default(),
+            });
+            return;
+        }
+        if let Some(agent_id) = self.pending_process_tasks.remove(&id) {
+            if let Some(tasks) = message
+                .get("result")
+                .and_then(|result| result.get("tasks"))
+                .and_then(Value::as_array)
+            {
+                let parsed = tasks.iter().filter_map(ProcessTask::from_value).collect();
+                if agent_id == self.session_id {
+                    self.process_tasks = parsed;
+                } else {
+                    self.agent_process_tasks.insert(agent_id, parsed);
+                }
+            }
+            return;
+        }
         if let Some(pending) = self.pending_agent_history.remove(&id) {
             if let Some(error) = message.get("error") {
                 self.agent_history = Some(AgentHistoryView {
@@ -3231,6 +4094,7 @@ impl App {
                     error: Some(format!("agent.history failed: {error}")),
                     running_tools: HashSet::new(),
                     nested_tools: HashSet::new(),
+                    pending_notifications: Vec::new(),
                     thinking_steps: ThinkingSteps::default(),
                 });
                 return;
@@ -3563,6 +4427,25 @@ fn append_agent_event_row(view: &mut AgentHistoryView, event: &Value) {
     let nested = &mut view.nested_tools;
     let thinking = thinking_row(&mut view.thinking_steps, event, kind, None);
     match kind {
+        "input/accepted" if is_notification(event) => {
+            if let Some(input) = PendingInput::notification(event) {
+                view.pending_notifications.push(input);
+            }
+        }
+        "turn/started" | "turn/steered" => {
+            for id in input_ids(event) {
+                if let Some(pos) = view
+                    .pending_notifications
+                    .iter()
+                    .position(|item| item.id == id)
+                {
+                    let item = view.pending_notifications.remove(pos);
+                    if let PendingKind::Notification(label) = item.kind {
+                        rows.extend(delivered_notification(&label, &item.text));
+                    }
+                }
+            }
+        }
         "input/accepted" => rows.push(Row {
             text: format!(
                 "❯ {}",
@@ -3950,14 +4833,20 @@ mod resume_duration_tests {
     fn speed_pairs_output_only_with_positive_generation_window() {
         let mut app = test_app();
         // Timed request: 200 output over 1000 ms.
-        app.apply_event(&json!({"seq": 1, "type": "model/usage", "turnId": "t", "step": 0,
-            "usage": {"input": 10, "output": 200}, "timing": {"generationMs": 1000}}));
+        app.apply_event(
+            &json!({"seq": 1, "type": "model/usage", "turnId": "t", "step": 0,
+            "usage": {"input": 10, "output": 200}, "timing": {"generationMs": 1000}}),
+        );
         // Legacy event without timing: output stays in the total but not the speed numerator.
-        app.apply_event(&json!({"seq": 2, "type": "model/usage", "turnId": "t", "step": 1,
-            "usage": {"input": 9000, "output": 9000}}));
+        app.apply_event(
+            &json!({"seq": 2, "type": "model/usage", "turnId": "t", "step": 1,
+            "usage": {"input": 9000, "output": 9000}}),
+        );
         // Zero-length window is excluded from both paired counters.
-        app.apply_event(&json!({"seq": 3, "type": "model/usage", "turnId": "t", "step": 2,
-            "usage": {"input": 10, "output": 50}, "timing": {"generationMs": 0}}));
+        app.apply_event(
+            &json!({"seq": 3, "type": "model/usage", "turnId": "t", "step": 2,
+            "usage": {"input": 10, "output": 50}, "timing": {"generationMs": 0}}),
+        );
         assert_eq!(app.output_tokens, 9250);
         assert_eq!(app.timed_output, 200);
         assert_eq!(app.output_generation_ms, 1000);
@@ -4216,6 +5105,7 @@ mod agent_send_tests {
             error: None,
             running_tools: HashSet::new(),
             nested_tools: HashSet::new(),
+            pending_notifications: Vec::new(),
             thinking_steps: ThinkingSteps::default(),
         });
         app.input = "keep going".to_string();
@@ -4264,6 +5154,7 @@ mod agent_send_tests {
             error: None,
             running_tools: HashSet::new(),
             nested_tools: HashSet::new(),
+            pending_notifications: Vec::new(),
             thinking_steps: ThinkingSteps::default(),
         };
         app.agent_history = Some(view);
@@ -4381,6 +5272,65 @@ mod steer_tests {
     }
 
     #[test]
+    fn peer_notification_waits_for_binding_without_touching_the_composer() {
+        for (running, delivery, status) in [
+            (false, "turn/started", "completed"),
+            (true, "turn/steered", "failed"),
+            (true, "turn/started", "killed"),
+        ] {
+            let (mut app, _reader) = app_with_pair();
+            app.running = running;
+            app.rows.clear();
+            app.input = "draft".to_owned();
+            app.command_input_waiters.push(41);
+            let accepted = json!({"type":"input/accepted", "inputId":"n", "source":"peer", "intent":"notification", "notification":{"taskId":"t42","agentName":"worker","status":status}, "text":"raw\nresult"});
+            app.apply_event(&accepted);
+            assert!(app.rows.is_empty());
+            assert_eq!(app.pending_inputs.len(), 1);
+            assert_eq!(
+                (app.steer_pending_count(), app.queue_pending_count()),
+                (0, 0)
+            );
+            let binding = json!({"type":delivery,"inputIds":["n"]});
+            app.apply_event(&binding);
+            assert!(app.pending_inputs.is_empty());
+            assert_eq!(app.rows.len(), 1);
+            assert_eq!(
+                app.rows[0].text,
+                format!("◆ background task · {status} · worker · t42 · delivered\nraw\nresult")
+            );
+            assert!(app.rows.iter().all(|row| row.tone == Tone::Notification));
+            assert_eq!(app.input, "draft");
+            assert!(app.user_input.is_none());
+            assert_eq!(app.command_input_waiters, [41]);
+            let history = rows_from_agent_events(&[accepted, binding]);
+            assert!(history.pending_notifications.is_empty());
+            assert_eq!(history.rows[0].text, app.rows[0].text);
+        }
+    }
+
+    #[test]
+    fn snapshot_replaces_pending_notifications_and_preserves_user_provenance() {
+        let (mut app, _reader) = app_with_pair();
+        let snapshot = json!({"sessionId":"root", "state":"running", "snapshot":{
+            "pendingNotifications":[{"inputId":"next", "text":"raw"}], "transcript":[
+                {"kind":"notification", "text":"old", "notification":{"taskId":"job", "agentName":"a", "status":"completed"}},
+                {"kind":"user", "text":"◆ background task · completed"}]}});
+        app.apply_attach(snapshot.clone());
+        app.apply_reattach(snapshot);
+        assert_eq!(app.pending_inputs.len(), 1);
+        assert_eq!(app.rows[0].tone, Tone::Notification);
+        assert!(app.rows[0].text.ends_with("\nold"));
+        assert_eq!(app.rows[1].tone, Tone::User);
+        app.apply_event(&json!({"type":"input/accepted", "source":"user", "intent":"steer", "inputId":"u", "text":"◆ background task"}));
+        app.apply_event(&json!({"type":"turn/steered", "inputIds":["u", "next"]}));
+        assert_eq!(app.rows[2].tone, Tone::Steer);
+        assert_eq!(app.rows[3].tone, Tone::Notification);
+        assert!(app.rows[3].text.ends_with("\nraw"));
+        assert!(app.pending_inputs.is_empty());
+    }
+
+    #[test]
     fn idle_submit_is_not_docked() {
         let (writer, _reader) = crate::transport::test_pair().expect("socket pair");
         let mut app = App::new("/tmp".to_string(), writer, json!({}));
@@ -4389,6 +5339,25 @@ mod steer_tests {
         );
         assert!(app.pending_inputs.is_empty());
         assert!(app.rows.iter().any(|row| row.text.contains("hello")));
+    }
+
+    #[test]
+    fn multiline_user_echo_remains_one_transcript_row() {
+        let (mut app, _reader) = app_with_pair();
+        app.apply_event(&json!({
+            "seq": 1,
+            "type": "input/accepted",
+            "inputId": "i1",
+            "text": "first line\nsecond line"
+        }));
+
+        let user_rows: Vec<_> = app
+            .rows
+            .iter()
+            .filter(|row| row.tone == Tone::User)
+            .collect();
+        assert_eq!(user_rows.len(), 1);
+        assert_eq!(user_rows[0].text, "❯ first line\nsecond line");
     }
 }
 
@@ -4801,5 +5770,284 @@ mod compact_progress_tests {
         assert!(app.compact.is_some());
         app.apply_attach(json!({"sessionId": "s1"}));
         assert!(app.compact.is_none());
+    }
+}
+
+#[cfg(test)]
+mod tasks_tests {
+    use super::*;
+
+    fn test_app() -> App {
+        let (writer, _reader) = crate::transport::test_pair().expect("socket pair");
+        App::new("/tmp".to_string(), writer, json!({}))
+    }
+
+    fn task_snapshot() -> Value {
+        json!({
+            "sessionId": "root",
+            "snapshot": {
+                "backgroundTasks": [
+                    {
+                        "id": "bg-1",
+                        "name": "scout",
+                        "parentSessionId": "root",
+                        "childSessionId": "child-1",
+                        "status": "running",
+                        "startedAt": 1_000,
+                        "finishedAt": null,
+                        "hasResult": false
+                    },
+                    {
+                        "id": "bg-2",
+                        "name": "writer",
+                        "parentSessionId": "root",
+                        "childSessionId": "child-2",
+                        "status": "completed",
+                        "startedAt": 2_000,
+                        "finishedAt": 5_000,
+                        "hasResult": true
+                    }
+                ]
+            }
+        })
+    }
+
+    #[test]
+    fn tasks_command_is_not_a_client_entrypoint() {
+        let mut app = test_app();
+        app.run_command_line("/tasks");
+        assert!(app.agent_history.is_none());
+        assert!(!app
+            .slash_command_matches()
+            .iter()
+            .any(|command| command.get("name").and_then(Value::as_str) == Some("tasks")));
+    }
+
+    #[test]
+    fn main_detail_shows_tasks_spawned_by_root() {
+        let mut app = test_app();
+        app.apply_attach(task_snapshot());
+
+        let tasks = app.detail_tasks("root");
+        assert_eq!(tasks.len(), 2);
+        assert_eq!(tasks[0].id, "bg-1");
+
+        app.agent_detail_focus = true;
+        app.move_detail_task(1, "root");
+        assert_eq!(app.agent_detail_task, 1);
+        app.open_selected_detail_task("root");
+        assert_eq!(
+            app.agent_history.as_ref().expect("child history").id,
+            "child-2"
+        );
+    }
+
+    #[test]
+    fn agent_detail_includes_its_own_background_run() {
+        let mut app = test_app();
+        app.apply_attach(task_snapshot());
+        let tasks = app.detail_tasks("child-1");
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].id, "bg-1");
+    }
+
+    #[test]
+    fn panel_is_visible_for_process_tasks_even_without_agents() {
+        let mut app = test_app();
+        assert!(!app.has_panel_items());
+
+        app.process_tasks.push(ProcessTask {
+            id: "shell:bg1".to_string(),
+            command: "sleep 30".to_string(),
+            status: "running".to_string(),
+            exit_code: None,
+            started_at: 1,
+            finished_at: None,
+            pid: None,
+            log_path: None,
+            orphaned: false,
+        });
+        assert!(app.has_panel_items());
+
+        app.process_tasks[0].status = "completed".to_string();
+        app.process_tasks[0].finished_at = Some(2);
+        assert!(!app.has_panel_items());
+    }
+
+    #[test]
+    fn task_view_filters_finished_tasks() {
+        let mut app = test_app();
+        app.session_id = "root".to_string();
+        app.process_tasks = vec![
+            ProcessTask {
+                id: "shell:running".to_string(),
+                command: "sleep 30".to_string(),
+                status: "running".to_string(),
+                exit_code: None,
+                started_at: 1,
+                finished_at: None,
+                pid: None,
+                log_path: None,
+                orphaned: false,
+            },
+            ProcessTask {
+                id: "shell:done".to_string(),
+                command: "echo done".to_string(),
+                status: "completed".to_string(),
+                exit_code: Some(0),
+                started_at: 2,
+                finished_at: Some(3),
+                pid: None,
+                log_path: None,
+                orphaned: false,
+            },
+        ];
+
+        let entries = app.task_view_entries();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].row.id(), "shell:running");
+        assert!(app.has_running_tasks());
+
+        app.process_tasks[0].status = "completed".to_string();
+        assert!(!app.has_running_tasks());
+    }
+
+    #[test]
+    fn detail_rows_merge_agent_and_process_tasks() {
+        let mut app = test_app();
+        app.session_id = "root".to_string();
+        app.apply_attach(task_snapshot());
+        app.process_tasks = vec![ProcessTask {
+            id: "shell:bg1".to_string(),
+            command: "pnpm test".to_string(),
+            status: "running".to_string(),
+            exit_code: None,
+            started_at: 500,
+            finished_at: None,
+            pid: None,
+            log_path: None,
+            orphaned: false,
+        }];
+
+        let rows = app.detail_rows("root");
+        assert_eq!(rows.len(), 3);
+        assert!(matches!(rows[0], DetailTaskRow::Process(_)));
+        assert!(matches!(rows[1], DetailTaskRow::Agent(_)));
+        assert!(matches!(rows[2], DetailTaskRow::Agent(_)));
+
+        app.agent_detail_task = 0;
+        app.kill_selected_detail_task("root");
+    }
+
+    #[test]
+    fn agent_panel_tabs_cycle_between_subagents_and_collaborators() {
+        let mut app = test_app();
+        assert_eq!(app.agent_panel_tab, "subagents");
+        app.switch_agent_tab(1);
+        assert_eq!(app.agent_panel_tab, "agents");
+        app.switch_agent_tab(1);
+        assert_eq!(app.agent_panel_tab, "subagents");
+    }
+
+    #[test]
+    fn snapshot_background_tasks_parse_into_state() {
+        let mut app = test_app();
+        app.apply_attach(task_snapshot());
+
+        assert_eq!(app.background_tasks.len(), 2);
+        let running = &app.background_tasks[0];
+        assert_eq!(running.id, "bg-1");
+        assert_eq!(running.name, "scout");
+        assert_eq!(running.parent_session_id, "root");
+        assert_eq!(running.child_session_id, "child-1");
+        assert_eq!(running.status, BackgroundTaskStatus::Running);
+        assert_eq!(running.started_at, 1_000);
+        assert_eq!(running.finished_at, None);
+        assert!(!running.has_result);
+
+        let done = &app.background_tasks[1];
+        assert_eq!(done.status, BackgroundTaskStatus::Completed);
+        assert_eq!(done.finished_at, Some(5_000));
+        assert!(done.has_result);
+    }
+
+    #[test]
+    fn attach_without_background_tasks_clears_stale_rows() {
+        let mut app = test_app();
+        app.apply_attach(task_snapshot());
+        assert_eq!(app.background_tasks.len(), 2);
+
+        app.apply_attach(json!({ "sessionId": "root", "snapshot": {} }));
+        assert!(app.background_tasks.is_empty());
+        assert_eq!(app.agent_detail_task, 0);
+    }
+
+    #[test]
+    fn background_task_event_adds_and_upserts_lifecycle() {
+        let mut app = test_app();
+        app.session_id = "root".to_string();
+
+        app.apply_event(&json!({
+            "seq": 1,
+            "type": "background/task",
+            "taskId": "bg-7",
+            "childSessionId": "child-7",
+            "agentName": "runner",
+            "status": "running",
+            "startedAt": 10_000,
+            "finishedAt": null
+        }));
+        assert_eq!(app.background_tasks.len(), 1);
+        assert_eq!(app.background_tasks[0].parent_session_id, "root");
+
+        app.apply_event(&json!({
+            "seq": 2,
+            "type": "background/task",
+            "taskId": "bg-7",
+            "childSessionId": "child-7",
+            "agentName": "runner",
+            "status": "failed",
+            "startedAt": 10_000,
+            "finishedAt": 14_000,
+            "error": "boom"
+        }));
+        assert_eq!(app.background_tasks.len(), 1);
+        let task = &app.background_tasks[0];
+        assert_eq!(task.status, BackgroundTaskStatus::Failed);
+        assert_eq!(task.finished_at, Some(14_000));
+        assert!(task.has_result);
+    }
+
+    #[test]
+    fn age_label_compacts_by_unit() {
+        assert_eq!(format_task_age(0), "now");
+        assert_eq!(format_task_age(999), "now");
+        assert_eq!(format_task_age(12_000), "12s");
+        assert_eq!(format_task_age(75_000), "1m");
+        assert_eq!(format_task_age(59 * 60_000), "59m");
+        assert_eq!(format_task_age(3_600_000), "1h");
+        assert_eq!(format_task_age(5_400_000), "1h");
+        assert_eq!(format_task_age(25 * 3_600_000), "1d");
+    }
+
+    #[test]
+    fn elapsed_uses_finished_time_for_terminal_tasks() {
+        let running = BackgroundTask {
+            id: "bg-1".into(),
+            name: "a".into(),
+            parent_session_id: "root".into(),
+            child_session_id: "c1".into(),
+            status: BackgroundTaskStatus::Running,
+            started_at: 1_000,
+            finished_at: None,
+            has_result: false,
+        };
+        assert_eq!(running.elapsed_ms(42_000), 41_000);
+
+        let done = BackgroundTask {
+            finished_at: Some(9_000),
+            ..running.clone()
+        };
+        assert_eq!(done.elapsed_ms(100_000), 8_000);
     }
 }

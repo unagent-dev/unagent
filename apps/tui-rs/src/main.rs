@@ -298,8 +298,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         .unwrap_or_else(|| ".".to_string());
 
     let server_mode = host::ServerMode::parse(cli.server_mode.as_deref(), cli.no_daemon);
-    let (mut reader, mut writer, runtime_proxy) =
-        establish_runtime(server_mode, &socket_path).map_err(|message| io::Error::other(message))?;
+    let (mut reader, mut writer, runtime_proxy) = establish_runtime(server_mode, &socket_path)
+        .map_err(|message| io::Error::other(message))?;
     // Keep the ephemeral stdio proxy (--no-daemon) alive for the whole session.
     // For Auto/Shared this is None and the TUI talks to the shared daemon directly.
     let _runtime_proxy = runtime_proxy;
@@ -660,7 +660,18 @@ fn run(
                             }
                         }
                         MouseEventKind::Up(MouseButton::Left) => {
-                            if let Some((_x, row, in_composer, dragged)) = mouse_press.take() {
+                            let task_close_hit = app.task_view_open
+                                && app.task_view_close_rect.is_some_and(|rect| {
+                                    mouse.column >= rect.x
+                                        && mouse.column < rect.x + rect.width
+                                        && mouse.row >= rect.y
+                                        && mouse.row < rect.y + rect.height
+                                });
+                            if task_close_hit {
+                                mouse_press.take();
+                                app.close_task_view();
+                            } else if let Some((_x, row, in_composer, dragged)) = mouse_press.take()
+                            {
                                 if !in_composer && !dragged {
                                     if let Some(url) = app.link_at(mouse.column, mouse.row) {
                                         open_url(url);
@@ -712,6 +723,7 @@ fn run(
         if now >= next_tick {
             app.tick = app.tick.wrapping_add(1);
             let animation_active = app.running
+                || app.task_view_open
                 || !app.stream_text.is_empty()
                 || !app.stream_reasoning.is_empty()
                 || !app.running_tools.is_empty()
@@ -1070,14 +1082,41 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         return;
     }
 
+    if app.task_view_open {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('Q') => app.close_task_view(),
+            KeyCode::Up | KeyCode::Char('k') => app.move_task_view_selection(-1),
+            KeyCode::Down | KeyCode::Char('j') => app.move_task_view_selection(1),
+            KeyCode::Enter => app.open_selected_task_view_entry(),
+            KeyCode::Char('x') | KeyCode::Char('X') => app.kill_selected_task_view_entry(),
+            _ => {}
+        }
+        return;
+    }
+
+    if app.agent_detail_focus {
+        let agent_id = app.selected_panel_agent_id();
+        match key.code {
+            KeyCode::Up | KeyCode::Char('k') => app.move_detail_task(-1, &agent_id),
+            KeyCode::Down | KeyCode::Char('j') => app.move_detail_task(1, &agent_id),
+            KeyCode::Enter => app.open_selected_detail_task(&agent_id),
+            KeyCode::Char('x') | KeyCode::Char('X') => app.kill_selected_detail_task(&agent_id),
+            KeyCode::Esc | KeyCode::Char('h') => app.leave_agent_tasks(),
+            _ => {}
+        }
+        return;
+    }
+
     if app.agent_picker_open {
         let mut picker_key_handled = true;
+        let selected_agent_id = app.selected_panel_agent_id();
         match key.code {
             KeyCode::Esc => app.close_agent_picker(),
-            KeyCode::Up => app.move_agent_selection(-1),
-            KeyCode::Down => app.move_agent_selection(1),
+            KeyCode::Up | KeyCode::Char('k') => app.move_agent_selection(-1),
+            KeyCode::Down | KeyCode::Char('j') => app.move_agent_selection(1),
             KeyCode::Left => app.switch_agent_tab(-1),
             KeyCode::Right => app.switch_agent_tab(1),
+            KeyCode::Char('o') | KeyCode::Char('l') => app.open_task_view(Some(selected_agent_id)),
             KeyCode::Enter => app.open_selected_agent(),
             _ => {
                 // Match the TypeScript TUI: typing or editing while the picker
@@ -1185,11 +1224,34 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         _ => {}
     }
 
+    if matches!(key.code, KeyCode::Left | KeyCode::Right)
+        && app.input.is_empty()
+        && app.cursor == 0
+        && key.modifiers.is_empty()
+        && app.has_panel_items()
+    {
+        app.switch_agent_tab(if key.code == KeyCode::Left { -1 } else { 1 });
+        return;
+    }
+
+    if key.code == KeyCode::Char('o')
+        && app.input.is_empty()
+        && app.cursor == 0
+        && key.modifiers.is_empty()
+        && app.has_panel_items()
+        && !app.agent_detail_focus
+    {
+        app.agent_picker_open = true;
+        let agent_id = app.selected_panel_agent_id();
+        app.open_task_view(Some(agent_id));
+        return;
+    }
+
     if key.code == KeyCode::Down
         && app.input.is_empty()
         && app.cursor == 0
         && key.modifiers.is_empty()
-        && !app.agents.is_empty()
+        && app.has_panel_items()
     {
         app.open_agent_picker();
         return;
@@ -1254,7 +1316,78 @@ fn handle_key(app: &mut App, key: KeyEvent) {
 
 #[cfg(test)]
 mod tests {
-    use super::is_exit_alias;
+    use super::{handle_key, is_exit_alias};
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use serde_json::json;
+
+    fn test_app_with_tasks() -> crate::model::App {
+        let (writer, _reader) = crate::transport::test_pair().expect("socket pair");
+        let mut app = crate::model::App::new("/tmp".to_string(), writer, json!({}));
+        app.background_tasks = vec![crate::model::BackgroundTask {
+            id: "bg-1".to_string(),
+            name: "scout".to_string(),
+            parent_session_id: "root".to_string(),
+            child_session_id: "child-1".to_string(),
+            status: crate::model::BackgroundTaskStatus::Running,
+            started_at: 1_000,
+            finished_at: None,
+            has_result: false,
+        }];
+        app
+    }
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn o_opens_independent_task_view_anchored_to_selected_agent() {
+        let mut app = test_app_with_tasks();
+        app.session_id = "root".to_string();
+        app.agent_picker_open = true;
+        app.agent_picker_index = 0;
+
+        handle_key(&mut app, key(KeyCode::Char('o')));
+        assert!(app.task_view_open);
+        assert_eq!(app.task_view_anchor.as_deref(), Some("root"));
+        assert_eq!(app.task_view_selection, 0);
+
+        handle_key(&mut app, key(KeyCode::Esc));
+        assert!(!app.task_view_open);
+    }
+
+    #[test]
+    fn plain_o_opens_task_view_without_opening_picker_first() {
+        let mut app = test_app_with_tasks();
+        app.session_id = "root".to_string();
+        assert!(!app.agent_picker_open);
+
+        handle_key(&mut app, key(KeyCode::Char('o')));
+        assert!(app.task_view_open);
+        assert!(app.agent_picker_open);
+    }
+
+    #[test]
+    fn task_view_moves_selection_and_closes_with_q() {
+        let mut app = test_app_with_tasks();
+        app.session_id = "root".to_string();
+        app.open_task_view(None);
+        app.background_tasks.push(crate::model::BackgroundTask {
+            id: "bg-2".to_string(),
+            name: "writer".to_string(),
+            parent_session_id: "root".to_string(),
+            child_session_id: "child-2".to_string(),
+            status: crate::model::BackgroundTaskStatus::Running,
+            started_at: 2_000,
+            finished_at: None,
+            has_result: true,
+        });
+
+        app.move_task_view_selection(1);
+        assert_eq!(app.task_view_selection, 1);
+        handle_key(&mut app, key(KeyCode::Char('q')));
+        assert!(!app.task_view_open);
+    }
 
     #[test]
     fn recognizes_common_shell_and_vim_exit_aliases() {

@@ -175,7 +175,9 @@ pub fn prepare_image(token: &str, cwd: &str) -> Result<PreparedImage, String> {
         Some(media_type) => media_type,
         None => {
             let mismatch_hint = media_type_for_extension(&path)
-                .map(|declared| format!(" (extension suggests {declared}, but magic bytes do not match)"))
+                .map(|declared| {
+                    format!(" (extension suggests {declared}, but magic bytes do not match)")
+                })
                 .unwrap_or_default();
             return Err(format!(
                 "{token}: not a supported image (expected png, jpeg, webp or gif){mismatch_hint}"
@@ -278,12 +280,7 @@ pub fn flow_chip_rows(labels: &[String], width: usize, gap: usize) -> Vec<Vec<us
 }
 
 /// `attachment.put` params. `data` must be standard-padded base64.
-pub fn put_params(
-    session_id: &str,
-    data_base64: &str,
-    media_type: &str,
-    name: &str,
-) -> Value {
+pub fn put_params(session_id: &str, data_base64: &str, media_type: &str, name: &str) -> Value {
     json!({
         "sessionId": session_id,
         "data": data_base64,
@@ -320,14 +317,15 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!("unagent-attach-{label}-{unique}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "unagent-attach-{label}-{unique}-{}",
+            std::process::id()
+        ));
         fs::create_dir_all(&dir).expect("create temp dir");
         dir
     }
 
-    const PNG_BYTES: &[u8] = &[
-        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00,
-    ];
+    const PNG_BYTES: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00];
 
     #[test]
     fn tokenizes_multiple_paths_with_and_without_quotes() {
@@ -337,7 +335,8 @@ mod tests {
             vec!["photo.png", "/tmp/a", "b.jpg", "relative/c.webp"]
         );
 
-        let quoted = tokenize_paths("\"/tmp/my photo.png\" '~/pics/one two.jpg' plain.gif").unwrap();
+        let quoted =
+            tokenize_paths("\"/tmp/my photo.png\" '~/pics/one two.jpg' plain.gif").unwrap();
         assert_eq!(
             quoted,
             vec!["/tmp/my photo.png", "~/pics/one two.jpg", "plain.gif"]
@@ -356,7 +355,10 @@ mod tests {
     #[test]
     fn tokenizer_preserves_windows_backslash_paths() {
         let tokens = tokenize_paths(r"C:\Users\me\photo.png D:\pics\a b.jpg").unwrap();
-        assert_eq!(tokens, vec![r"C:\Users\me\photo.png", r"D:\pics\a", "b.jpg"]);
+        assert_eq!(
+            tokens,
+            vec![r"C:\Users\me\photo.png", r"D:\pics\a", "b.jpg"]
+        );
 
         let quoted = tokenize_paths(r#""C:\Users\Jane Doe\my photo.png""#).unwrap();
         assert_eq!(quoted, vec![r"C:\Users\Jane Doe\my photo.png"]);
@@ -445,7 +447,11 @@ mod tests {
 
     #[test]
     fn flow_layout_packs_chips_by_width() {
-        let labels = vec!["12345".to_string(), "67890".to_string(), "abcde".to_string()];
+        let labels = vec![
+            "12345".to_string(),
+            "67890".to_string(),
+            "abcde".to_string(),
+        ];
         // Width 11 fits "12345 67890" (5+1+5=11) but not the third.
         let rows = flow_chip_rows(&labels, 11, 1);
         assert_eq!(rows, vec![vec![0, 1], vec![2]]);
@@ -482,7 +488,10 @@ mod tests {
         let params = submit_params("sess-1", "", &attachments);
         assert_eq!(params["sessionId"], "sess-1");
         assert_eq!(params["text"], "");
-        assert_eq!(params["attachments"], json!([{"id": "att_1"}, {"id": "att_2"}]));
+        assert_eq!(
+            params["attachments"],
+            json!([{"id": "att_1"}, {"id": "att_2"}])
+        );
 
         let text_only = submit_params("sess-1", "hello", &[]);
         assert!(text_only.get("attachments").is_none());

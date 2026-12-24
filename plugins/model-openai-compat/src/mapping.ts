@@ -34,6 +34,7 @@ const mapBlockContent = (content: string | readonly UserContentBlock[] | readonl
 };
 
 const toWire = (message: ChatMessage): WireMessage => {
+  if (message.role === 'system') return { role: 'system', content: message.content };
   if (message.role === 'user') return { role: 'user', content: mapBlockContent(message.content) };
   if (message.role === 'tool') return { role: 'tool', tool_call_id: message.callId, content: mapBlockContent(message.content) };
   const toolCalls = message.toolCalls.map((call): WireToolCall => ({

@@ -203,11 +203,11 @@ export const SETTINGS_REFERENCE_TEMPLATE = `# ==================================
 # script_hint_after = 3
 # default_presentation = "code"  # native (default) | code (global Code mode) | auto; /code overrides
 # disabled_tools = ["channel_open", "channel_post"]  # exact names; hidden from the model, which saves tokens
+# [background_tasks]  # max_agent_tasks = 16, max_shell_processes = 16 (1..10000)
+# Env overrides: UNAGENT_MAX_BACKGROUND_AGENT_TASKS / UNAGENT_MAX_BACKGROUND_SHELL_PROCESSES
 # [steer]
-# # Mid-turn steer (press Enter while the agent is working): the message is
-# # injected at the next safe step boundary inside the same turn. The envelope
-# # prefix frames it as a correction to the original task instead of a new
-# # primary request. Set envelope = false to send steer text verbatim.
+# # Mid-turn steer (press Enter while working): injected at the next safe step boundary.
+# # The envelope prefix frames it as a correction; set envelope = false for verbatim text.
 # envelope = true
 
 

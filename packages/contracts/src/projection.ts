@@ -1,14 +1,22 @@
 import type { SessionApprovalPolicy } from './approval.ts';
-import type { JsonValue, RequestId, SessionId } from './ids.ts';
+import type { InputId, JsonValue, RequestId, SessionId } from './ids.ts';
 import type { ModelUsageTiming, TokenUsage } from './model.ts';
 import type { AgentProgress } from './agent-progress.ts';
-import type { AgentKind, ChannelInfo, ChannelMessage, TeamTask } from './multiagent.ts';
+import type { AgentKind, BackgroundTaskInfo, BackgroundTaskNotification, ChannelInfo, ChannelMessage, TeamTask } from './multiagent.ts';
 import type { PendingUserInput } from './user-input.ts';
+import type { ProcessTaskInfo } from './tool.ts';
 
 export type SessionView = 'idle' | 'running';
 
+export interface PendingTaskNotification {
+  inputId: InputId;
+  text: string;
+  notification: BackgroundTaskNotification;
+}
+
 export type TranscriptItem =
   | { kind: 'user'; text: string }
+  | { kind: 'notification'; text: string; notification: BackgroundTaskNotification }
   | { kind: 'assistant'; text: string; partial: boolean; source?: 'text' | 'reasoning' }
   | { kind: 'tool'; callId: string; name: string; status: 'pending' | 'ok' | 'error'; summary: string }
   | { kind: 'turn'; outcome: 'completed' | 'interrupted' | 'failed'; detail: string };
@@ -20,6 +28,12 @@ export interface SessionSnapshot {
   transcript: TranscriptItem[];
   pendingApprovals: { requestId: RequestId; name: string; args: JsonValue }[];
   pendingUserInputs: PendingUserInput[];
+  /** Accepted runtime reports, not transcript entries until a turn claims them. */
+  pendingNotifications?: PendingTaskNotification[];
+  /** Durable agent background-task records reconstructed from lifecycle events. */
+  backgroundTasks?: BackgroundTaskInfo[];
+  /** Live shell/process tasks from the session workspace; absent for older daemons. */
+  processTasks?: ProcessTaskInfo[];
   usage: UsageTotals;
   /** Task board and channels of the team this session leads; optional so older daemons still parse. */
   team?: { tasks: TeamTask[]; channels: { info: ChannelInfo; messages: ChannelMessage[] }[] };

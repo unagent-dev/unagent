@@ -4,6 +4,7 @@ import {
   type BackgroundTaskInfo,
   type BackgroundTaskOutput,
   type BackgroundTaskStatus,
+  type SessionEvent,
   type SessionId,
 } from '@unagent/contracts';
 
@@ -19,7 +20,8 @@ export interface BackgroundTaskRecord {
   finishedAt: number | null;
   result: string | null;
   error: string | null;
-  controller: AbortController;
+  /** Absent for records reconstructed from a previous daemon process. */
+  controller?: AbortController;
 }
 
 const notFound = (id: string): HarnessError =>
@@ -42,19 +44,21 @@ export class BackgroundTaskRegistry {
   private readonly starting = new Map<SessionId, number>();
   private seq = 0;
   private readonly now: () => number;
+  private readonly maxPerSession: number;
 
-  constructor(now: () => number = Date.now) {
+  constructor(now: () => number = Date.now, maxPerSession: number = MAX_BACKGROUND_TASKS_PER_SESSION) {
     this.now = now;
+    this.maxPerSession = maxPerSession;
   }
 
   /** Synchronous concurrency slot; released once the record exists or the start fails. */
   reserve(parentSessionId: SessionId): { release: () => void } {
     const running = this.listFor(parentSessionId).filter((task) => task.status === 'running').length;
     const starting = this.starting.get(parentSessionId) ?? 0;
-    if (running + starting >= MAX_BACKGROUND_TASKS_PER_SESSION) {
+    if (running + starting >= this.maxPerSession) {
       throw new HarnessError(
         'contract_violation',
-        `a session may run at most ${MAX_BACKGROUND_TASKS_PER_SESSION} background tasks at once; wait for one to finish or kill it with background_task_kill`,
+        `a session may run at most ${this.maxPerSession} background tasks at once; wait for one to finish or kill it with background_task_kill`,
       );
     }
     this.starting.set(parentSessionId, starting + 1);
@@ -75,6 +79,37 @@ export class BackgroundTaskRegistry {
       startedAt: this.now(), finishedAt: null, result: null, error: null, controller,
     };
     this.tasks.set(id, record);
+    return record;
+  }
+
+  /** Rebuilds terminal/latest records from a parent log after daemon restart. */
+  hydrate(parentSessionId: SessionId, events: readonly SessionEvent[]): void {
+    for (const event of events) {
+      if (event.type !== 'background/task' || event.sessionId !== parentSessionId) continue;
+      const task = event;
+      const numericId = Number(task.taskId.replace(/^bg-/, ''));
+      if (Number.isInteger(numericId)) this.seq = Math.max(this.seq, numericId);
+      this.tasks.set(task.taskId, {
+        id: task.taskId,
+        agentName: task.agentName,
+        parentSessionId,
+        childSessionId: task.childSessionId,
+        status: task.status,
+        startedAt: task.startedAt,
+        finishedAt: task.finishedAt ?? null,
+        result: task.result ?? null,
+        error: task.error ?? null,
+      });
+    }
+  }
+
+  /** Marks a running record from a dead process as failed without an AbortController. */
+  markInterrupted(id: string, error: string): BackgroundTaskRecord | undefined {
+    const record = this.tasks.get(id);
+    if (record === undefined || record.status !== 'running') return undefined;
+    record.status = 'failed';
+    record.finishedAt = this.now();
+    record.error = error;
     return record;
   }
 

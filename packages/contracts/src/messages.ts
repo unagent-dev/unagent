@@ -98,6 +98,8 @@ export type ToolContentBlock =
 /** Provider-neutral model history, always derived from the session log. */
 export type ChatMessage =
   | { role: 'user'; content: string | readonly UserContentBlock[] }
+  /** Automated runtime data. Providers encode it as a system reminder or an API-compatible user reminder. */
+  | { role: 'system'; content: string; origin?: 'notification' | 'runtime' }
   | { role: 'assistant'; content: string; toolCalls: ToolCall[]; reasoning?: string; raw?: ProviderBlocks }
   | { role: 'tool'; callId: CallId; content: string | readonly ToolContentBlock[] };
 

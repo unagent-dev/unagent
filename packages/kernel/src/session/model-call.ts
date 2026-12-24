@@ -136,7 +136,8 @@ const resolveCodePresentation = (env: ModelCallEnv): boolean => {
   const setting = env.presentation?.() ?? 'native';
   if (setting === 'code') return true;
   if (setting === 'native') return false;
-  const latestInput = [...env.events()].reverse().find((event) => event.type === 'input/accepted');
+  // Reports supply data, not a new user task that can switch the tool surface.
+  const latestInput = [...env.events()].reverse().find((event) => event.type === 'input/accepted' && event.intent !== 'notification');
   return routeTask(latestInput?.type === 'input/accepted' ? latestInput.text : '').presentation === 'code';
 };
 

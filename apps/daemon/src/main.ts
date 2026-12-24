@@ -89,6 +89,8 @@ let models: ModelEntrySpec[] | undefined;
 let selected: string | undefined;
 /** `[selected_model].reasoning_effort`: the effort fresh top-level sessions start with. */
 let initialEffort: string | undefined;
+/** Daemon-wide detached-agent concurrency limit from settings/env. */
+let backgroundTaskMaxPerSession: number | undefined;
 /** Settings file this daemon runs with, reported to clients so they can spot later edits. */
 let loadedSettings: { path: string; hash: string; restartHash: string | null } | null = null;
 /** Writes a session's model back as `selected_model`; unset with --profile, which has no settings file. */
@@ -162,6 +164,7 @@ const buildDefaultPlugins = async (): Promise<DefaultPluginsPreparation> => {
   models = modelEntries(settings, chosen.plugin);
   selected = chosen.name;
   initialEffort = settings.selectedEffort;
+  backgroundTaskMaxPerSession = settings.backgroundTasks.maxAgentTasks;
   onModelChange = rememberModel(file, settings);
   return { plugins: defaultProfile(dataDir, settings) };
 };
@@ -230,6 +233,7 @@ const kernelOptions = setupMode
       ...(models === undefined ? {} : { models }),
       ...(selected === undefined ? {} : { selectedModel: selected }),
       ...(initialEffort === undefined ? {} : { initialEffort }),
+      ...(backgroundTaskMaxPerSession === undefined ? {} : { backgroundTaskMaxPerSession }),
       onModelChange: (choice: ModelChoice, effort: string | null | undefined) => void onModelChange?.(choice, effort),
     };
 const kernel = await createKernel(kernelOptions).catch(async (error: unknown) => {

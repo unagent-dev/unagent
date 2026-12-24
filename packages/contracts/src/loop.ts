@@ -54,7 +54,7 @@ export interface TurnHandle {
    */
   runTool(callId: CallId): Promise<ToolResult>;
   /**
-   * Claims steer inputs queued for this turn at a safe step boundary. The
+   * Claims user steers and background task notifications queued for this turn at a safe step boundary. The
    * kernel appends `turn/steered` for the claimed ids before resolving, so the
    * next `callModel()` includes them. Returns an empty list when nothing is
    * pending. Optional: loops that do not call it leave steers to be drained as

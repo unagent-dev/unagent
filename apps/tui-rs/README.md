@@ -27,6 +27,24 @@ DeepSeek/OpenAI-compatible/Custom, edit base URL/model and inline key or `api_ke
 optionally test the connection, then save. The TUI shuts down the setup daemon, restarts
 it, and continues into the normal session UI. Esc/Ctrl-C cancels with exit code 0.
 
+## Background task notifications
+
+The bottom agent panel lists **subagents** and **collaborative agents** with
+status and `[bg]`. Task records live in an independent right-side Task View:
+open it with `/task-view`, or select an agent and press `o` to anchor the tree
+to that agent. It is a centered floating overlay. The tree groups running agent
+runs and live shell/build processes under their owner; only task rows are
+selectable, ages refresh while the panel is open, and the panel closes
+automatically when no tasks are running. Use `j/k` to choose, Enter to open
+history/output, `x` to kill, `Esc`/`q` or the top-right `[x]` to close.
+
+A `◆ pending · background task` entry above the composer is a read-only report,
+not a steer or a request for input. When the model receives it in the current
+or next turn, the entry moves into the transcript under a `◆ background task`
+header marked `delivered`. The header shows the task status, agent name, and
+ID when available; the lines below are the task’s result or error. Your draft
+stays in the composer throughout.
+
 ## CLI
 
     unagent [options] [session-id]

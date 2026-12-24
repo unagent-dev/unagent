@@ -1,4 +1,4 @@
-import type { CompactProgress, SessionEvent, TurnId } from '@unagent/contracts';
+import type { CompactProgress, ProcessTaskInfo, SessionEvent, TurnId } from '@unagent/contracts';
 
 export type SessionState = 'idle' | 'running' | 'closed';
 
@@ -9,4 +9,5 @@ export type SessionUpdate =
   | { kind: 'reasoning'; turnId: TurnId; text: string }
   // `turnId` is absent for progress emitted by a slash command (e.g. /compact)
   // that runs outside a turn; automatic salvage always carries its turn.
-  | { kind: 'compact'; turnId?: TurnId; progress: CompactProgress };
+  | { kind: 'compact'; turnId?: TurnId; progress: CompactProgress }
+  | { kind: 'processTasks'; tasks: ProcessTaskInfo[] };

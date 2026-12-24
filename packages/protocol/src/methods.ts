@@ -1,7 +1,7 @@
 import type {
   ApprovalScope,
   JsonSchema,
-  CommandInfo, CommandResult, CompactProgress, InputId, RequestId, SessionEvent, SessionHostApproval, SessionHostModel, SessionId, SessionInfo, SessionMcpServer, SessionSnapshot, SessionSummary, SessionSystemPrompt, SessionView, AgentRef, AgentStatus, TurnId, UserInputDecision, AttachmentPutParams, AttachmentPutResult, SubmitAttachmentRef } from '@unagent/contracts';
+  CommandInfo, CommandResult, CompactProgress, InputId, RequestId, SessionEvent, SessionHostApproval, SessionHostModel, SessionId, SessionInfo, SessionMcpServer, SessionSnapshot, SessionSummary, SessionSystemPrompt, SessionView, AgentRef, AgentStatus, ProcessTaskInfo, TurnId, UserInputDecision, AttachmentPutParams, AttachmentPutResult, SubmitAttachmentRef } from '@unagent/contracts';
 
 export const PROTOCOL_VERSION = 1;
 export const SUPPORTED_VERSIONS: readonly number[] = [1];
@@ -207,6 +207,14 @@ export interface Methods {
   };
   /** Every logged event of an open agent below the attached session, for a client that shows that agent on its own. */
   'agent.history': { params: { sessionId: SessionId; agentId: SessionId }; result: { events: SessionEvent[] } };
+  /** Lists live shell/process tasks for the root session or one descendant agent. */
+  'processTask.list': { params: { sessionId: SessionId; agentId?: SessionId }; result: { tasks: ProcessTaskInfo[] } };
+  /** Reads non-destructive recent output from a live shell/process task. */
+  'processTask.output': { params: { sessionId: SessionId; agentId?: SessionId; id: string }; result: { output: string; logPath?: string | null } };
+  /** Kills a live shell/process task owned by the root session or one descendant agent. */
+  'processTask.kill': { params: { sessionId: SessionId; agentId?: SessionId; id: string }; result: { killed: boolean } };
+  /** Kills a detached agent run (`bg-n`) owned by the root session. */
+  'backgroundTask.kill': { params: { sessionId: SessionId; id: string; reason?: string }; result: { killed: boolean } };
   /** Sends an operator message directly to an open agent below `sessionId`; it queues/runs on that agent's inbox. */
   'agent.send': { params: { sessionId: SessionId; agentId: SessionId; text: string }; result: { inputId: InputId } };
   /** Full requested/result events for one tool call after a compact snapshot omitted its details. */

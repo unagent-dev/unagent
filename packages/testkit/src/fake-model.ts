@@ -13,9 +13,17 @@ export const say = (text: string, chunks = 1): FakeReply => {
   return { events: [...deltas, { type: 'finish', reason: 'stop' }] };
 };
 
-export const callTool = (name: string, args: JsonValue, id = `call_${name}_${Math.random().toString(36).slice(2, 8)}`, text = ''): FakeReply => ({
-  events: [...(text === '' ? [] : [{ type: 'text.delta', text } as const]), { type: 'tool.call', id, name, args }, { type: 'finish', reason: 'tool_use' }],
-});
+export const callTool = (name: string, args: JsonValue, id = `call_${name}_${Math.random().toString(36).slice(2, 8)}`, text = ''): FakeReply => {
+  // Legacy kernel tests explicitly exercise synchronous delegation unless they
+  // opt into detached work. Production defaults omitted `background` to true.
+  const normalizedArgs = (name === 'subagent' || name === 'start_agent')
+    && typeof args === 'object' && args !== null && !Array.isArray(args) && !('background' in args)
+    ? { ...(args as Record<string, JsonValue>), background: false }
+    : args;
+  return {
+    events: [...(text === '' ? [] : [{ type: 'text.delta', text } as const]), { type: 'tool.call', id, name, args: normalizedArgs }, { type: 'finish', reason: 'tool_use' }],
+  };
+};
 
 /** Emits `before`, then waits until the turn is aborted. */
 export const hang = (before: ModelEvent[] = []): FakeReply => ({ hang: true, before });

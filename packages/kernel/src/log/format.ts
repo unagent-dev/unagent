@@ -36,6 +36,22 @@ const MIGRATIONS: readonly Migration[] = [
       return { ...log, header: { ...log.header, formatVersion: 4 } };
     },
   },
+  {
+    // v5 distinguishes typed background notifications from ordinary inputs. Do not
+    // reclassify older peer messages by their user-controlled text on replay.
+    from: 4,
+    migrate(log) {
+      return { ...log, header: { ...log.header, formatVersion: 5 } };
+    },
+  },
+  {
+    // v6 adds durable `background/task` lifecycle events. Existing logs need no
+    // rewrite; recovery reconciles tasks that were running when the process died.
+    from: 5,
+    migrate(log) {
+      return { ...log, header: { ...log.header, formatVersion: 6 } };
+    },
+  },
 ];
 
 export const upgradeLog = (log: LoadedLog, migrations: readonly Migration[] = MIGRATIONS): LoadedLog => {

@@ -71,11 +71,11 @@ export const createDefaultLoop = (config: LoopDefaultConfig): AgentLoop => ({
   async runTurn(turn: TurnHandle): Promise<TurnOutcome> {
     // A per-session handle cap wins over the resolved plugin config; undefined
     // keeps the old config-driven bound so older handles behave unchanged.
-    const limit = turn.maxSteps === undefined ? config.maxSteps : turn.maxSteps;
+    const limit = (turn.maxSteps === undefined ? config.maxSteps : turn.maxSteps) ?? Infinity;
     // Structured-output enforcement state for this turn (only used when a schema is active).
     let outputAttempts = 0;
     let outputRepairs = 0;
-    for (let step = 0; limit === null || step < limit; step += 1) {
+    for (let step = 0; step < limit; step += 1) {
       // Boundary 1: every previous tool batch is logged by now; claim steers
       // so they are part of the request this step is about to build.
       await turn.drainSteers?.();
@@ -83,10 +83,10 @@ export const createDefaultLoop = (config: LoopDefaultConfig): AgentLoop => ({
       if (result.kind === 'interrupted') return { status: 'interrupted', reason: 'user' };
       if (result.kind === 'failed') return { status: 'failed', error: result.error };
       if (result.message.toolCalls.length === 0) {
-        // Boundary 2: a steer may have arrived while this final response was
-        // streaming. Claim it and keep the same turn alive instead of ending.
-        const lateSteers = await turn.drainSteers?.();
-        if (lateSteers && lateSteers.length > 0) continue;
+        // Only claim late inputs if another request can see them. At the step
+        // limit the kernel moves unclaimed steers and notices to the next turn.
+        const lateInputs = step + 1 < limit ? await turn.drainSteers?.() : undefined;
+        if (lateInputs && lateInputs.length > 0) continue;
         const guard = await structuredOutputGuard(turn, result.message.text, {
           attempts: outputAttempts,
           repairs: outputRepairs,

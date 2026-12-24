@@ -6,7 +6,7 @@ export const backgroundTasksTool: ToolDefinition = {
   name: 'background_tasks',
   description:
     'List the background tasks you started with `subagent` or `start_agent` with `background: true`: their id, agent name, status '
-    + '(running/completed/failed/killed), start time and whether a result is available. Completed results are also delivered to you as peer messages; '
+    + '(running/completed/failed/killed), start time and whether a result is available. Completed results are also delivered to you as background task notifications; '
     + 'use background_task_output for the full answer and background_task_kill to stop a running task.',
   input: object({}),
   annotations: { readOnly: true },
@@ -26,7 +26,7 @@ export const backgroundTaskOutputTool: ToolDefinition = {
   name: 'background_task_output',
   description:
     'Read the final answer or error of a background task by its `id` (from background_tasks or the start receipt). While the task is still running '
-    + 'it returns status "running"; once finished it returns the same answer the completion peer message carries.',
+    + 'it returns status "running"; once finished it returns the same answer the completion notification carries.',
   input: object({ id: TEXT }, ['id']),
   annotations: { readOnly: true },
   execute: (input, ctx) =>
@@ -39,7 +39,7 @@ export const backgroundTaskOutputTool: ToolDefinition = {
 export const backgroundTaskKillTool: ToolDefinition = {
   name: 'background_task_kill',
   description:
-    'Stop a running background task by its `id`: its turn is interrupted and its agent session is closed; you get a short peer notice. '
+    'Stop a running background task by its `id`: its turn is interrupted and its agent session is closed; you get a task notification. '
     + 'Killing an already finished task just closes its leftover agent. Idempotent for an already killed task.',
   input: object({ id: TEXT, reason: { type: 'string' } }, ['id']),
   annotations: { readOnly: true },

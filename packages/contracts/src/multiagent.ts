@@ -104,6 +104,13 @@ export interface ChildInfo {
 export type BackgroundTaskStatus = 'running' | 'completed' | 'failed' | 'killed';
 export const BACKGROUND_TASK_STATUSES: readonly BackgroundTaskStatus[] = ['running', 'completed', 'failed', 'killed'];
 
+/** Runtime-authored metadata. The child report itself stays in the accepted input's text. */
+export interface BackgroundTaskNotification {
+  taskId: string;
+  agentName: string;
+  status: Exclude<BackgroundTaskStatus, 'running'>;
+}
+
 /** The registry view of one background task; safe to return to the model and to persist later. */
 export interface BackgroundTaskInfo {
   /** Process-local id, e.g. `bg-1`; not durable across a daemon restart. */
@@ -117,6 +124,18 @@ export interface BackgroundTaskInfo {
   finishedAt: number | null;
   /** True once a final answer or error is stored and `backgroundTaskOutput` can read it. */
   hasResult: boolean;
+}
+
+/** Durable lifecycle record for a detached background task, written to its parent log. */
+export interface BackgroundTaskEvent {
+  taskId: string;
+  childSessionId: SessionId;
+  agentName: string;
+  status: BackgroundTaskStatus;
+  startedAt: number;
+  finishedAt: number | null;
+  result?: string;
+  error?: string;
 }
 
 /** The final output of a background task; only the terminal fields are present for each status. */

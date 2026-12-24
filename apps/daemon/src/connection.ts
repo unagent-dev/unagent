@@ -1,5 +1,5 @@
 import { isAbsolute } from 'node:path';
-import { asCallId, asSessionId, projectAgentProgress, type SessionId, type AgentRef, type AgentStatus } from '@unagent/contracts';
+import { projectAgentProgress, type SessionId, type AgentRef, type AgentStatus } from '@unagent/contracts';
 import { projectSnapshot, type Kernel, type Principal, type Session } from '@unagent/kernel';
 import type { AttachmentRegistry } from './attachments.ts';
 import {
@@ -26,6 +26,9 @@ import { beginUpgrade } from './upgrade.ts';
 import type { SessionAttachmentRegistry } from './attachment-store.ts';
 import { putAttachment, resolveTurnAttachments } from './attachment-rpc.ts';
 import { assertOutputSchemaCompilable } from './output-schema-check.ts';
+import { killBackgroundTask, killProcessTask, listProcessTasks, outputProcessTask } from './task-rpc.ts';
+import { agentHistory, agentSend } from './agent-rpc.ts';
+import { sessionTool } from './session-rpc.ts';
 
 export const SERVER_CAPABILITIES: Capability[] = ['session.resume', 'session.resync', 'session.options', 'session.hostControls', 'turn.steer', 'turn.outputSchema', 'image-attachments', 'session.steer', 'approval.multi-client', 'user-input', 'daemon.control', 'commands', 'agent.send'];
 
@@ -94,6 +97,7 @@ export class ClientConnection {
         if (update.kind === 'event') this.peer.notify('session.event', { sessionId: session.id, event: update.event });
         else if (update.kind === 'delta') this.peer.notify('session.delta', { sessionId: session.id, turnId: update.turnId, text: update.text });
         else if (update.kind === 'compact') this.peer.notify('session.compact', { sessionId: session.id, ...(update.turnId === undefined ? {} : { turnId: update.turnId }), progress: update.progress });
+        else if (update.kind === 'processTasks') this.peer.notify('session.processTasks', { sessionId: session.id, tasks: update.tasks });
         else this.peer.notify('session.reasoning', { sessionId: session.id, turnId: update.turnId, text: update.text });
       });
       this.subscriptions.set(session.id, unsubscribe);
@@ -105,7 +109,7 @@ export class ClientConnection {
     const info = session.info();
     const subagents = this.subagentStatus(session.id);
     if (forceSnapshot || lastSeq - afterSeq > RESYNC_THRESHOLD) {
-      return { sessionId: session.id, state, lastSeq, events: [], snapshot: projectSnapshot(session.log.events, state), info, subagents };
+      return { sessionId: session.id, state, lastSeq, events: [], snapshot: projectSnapshot(session.log.events, state, session.processTasks()), info, subagents };
     }
     return { sessionId: session.id, state, lastSeq, events: session.log.events.filter((event) => event.seq > afterSeq), snapshot: null, info, subagents };
   }
@@ -142,8 +146,19 @@ export class ClientConnection {
   private relay(root: SessionId, ref: AgentRef): void {
     const child = this.kernel.sessions.tree.session(ref.sessionId);
     if (child === undefined || this.relays.has(ref.sessionId)) return;
-    const unsubscribe = child.log.subscribe((event) => this.peer.notify('agent.event', { sessionId: root, subagent: ref, event }));
-    this.relays.set(ref.sessionId, { root, unsubscribe });
+    const unsubscribeLog = child.log.subscribe((event) => this.peer.notify('agent.event', { sessionId: root, subagent: ref, event }));
+    const unsubscribeUpdates = child.subscribe((update) => {
+      if (update.kind === 'processTasks') {
+        this.peer.notify('agent.processTasks', { sessionId: root, subagent: ref, tasks: update.tasks });
+      }
+    });
+    this.relays.set(ref.sessionId, {
+      root,
+      unsubscribe: () => {
+        unsubscribeLog();
+        unsubscribeUpdates();
+      },
+    });
   }
 
   private unrelay(id: SessionId): void {
@@ -239,37 +254,13 @@ export class ClientConnection {
       if (result.accepted) setTimeout(() => this.control.shutdown(reason), 20);
       return { ...result, attachedClients };
     },
-    'agent.history': (params) => {
-      const root = this.kernel.bus.read(this.principal, readSessionId(params));
-      const agentId = asSessionId(readString(params, 'agentId'));
-      const { tree } = this.kernel.sessions;
-      const agent = tree.isUnder(agentId, root.id) ? tree.session(agentId) : undefined;
-      if (agent === undefined) throw new RpcError('invalid_params', `no open agent ${agentId} below session ${root.id}`);
-      return { events: [...agent.log.events] };
-    },
-    'agent.send': async (params) => {
-      const rootId = readSessionId(params);
-      const agentId = asSessionId(readString(params, 'agentId'));
-      const text = readString(params, 'text');
-      const inputId = await this.kernel.bus.submitToAgent(this.principal, rootId, agentId, text);
-      return { inputId };
-    },
-    'session.tool': (params) => {
-      const session = this.kernel.bus.read(this.principal, readSessionId(params));
-      const callId = asCallId(readString(params, 'callId'));
-      const events = session.log.events;
-      const requested = events.find(
-        (event) => event.type === 'tool/requested' && event.callId === callId,
-      );
-      if (requested === undefined) {
-        throw new RpcError('invalid_params', `no tool call ${callId} in session ${session.id}`);
-      }
-      const result =
-        [...events]
-          .reverse()
-          .find((event) => event.type === 'tool/result' && event.callId === callId) ?? null;
-      return { requested, result };
-    },
+    'agent.history': (params) => agentHistory(this.kernel, this.principal, params),
+    'agent.send': (params) => agentSend(this.kernel, this.principal, params),
+    'processTask.list': (params) => listProcessTasks(this.kernel, this.principal, params),
+    'processTask.output': (params) => outputProcessTask(this.kernel, this.principal, params),
+    'processTask.kill': (params) => killProcessTask(this.kernel, this.principal, params),
+    'backgroundTask.kill': (params) => killBackgroundTask(this.kernel, this.principal, params),
+    'session.tool': (params) => sessionTool(this.kernel, this.principal, params),
     'approval.respond': (params) => {
       this.kernel.bus.approve(
         this.principal,

@@ -3,11 +3,11 @@ import type { ApprovalGuard, ApprovalPolicyConfig, SessionApprovalPolicy } from 
 import type { AssistantMessage, ToolResult, TurnOutcome } from './messages.ts';
 import type { ModelUsageTiming, TokenUsage } from './model.ts';
 import type { MountSlot } from './mount.ts';
-import type { AgentKind, AgentProfileSpec, MessageKind, TaskStatus } from './multiagent.ts';
+import type { AgentKind, AgentProfileSpec, BackgroundTaskEvent, BackgroundTaskNotification, MessageKind, TaskStatus } from './multiagent.ts';
 import type { UserInputAnswer, UserInputOption } from './user-input.ts';
 import type { ImageAttachment } from './attachments.ts';
 
-export const SESSION_FORMAT_VERSION = 4;
+export const SESSION_FORMAT_VERSION = 6;
 
 /** `parent`: a task from the agent that started this one. `peer`: a team message from another agent. */
 export type InputSource = 'local' | 'remote' | 'test' | 'parent' | 'peer';
@@ -16,9 +16,10 @@ export type InputMode = 'workflow';
 /**
  * How a running input should be delivered.
  * - `queue`: wait for the current turn to finish, then start a new turn (the historical behavior).
- * - `steer`: claim at a safe step boundary and inject into the active turn.
+ * - `steer`: a user correction claimed at a safe step boundary.
+ * - `notification`: a runtime report using the same boundary, never a user correction.
  */
-export type InputIntent = 'queue' | 'steer';
+export type InputIntent = 'queue' | 'steer' | 'notification';
 export type ApprovalDecision = 'allow' | 'deny' | 'expired';
 export type ApprovalScope = 'once' | 'session';
 export type Risk = 'low' | 'high';
@@ -89,16 +90,30 @@ export interface SessionEventMap {
   /** The session was closed on purpose (a subagent closed by its parent); it accepts no more input. */
   'session/closed': { by: string; reason: string };
   'session/resumed': { interruptedCalls: CallId[]; expiredApprovals: RequestId[] };
+  /** Durable background-task lifecycle; the registry rebuilds from the latest record per taskId. */
+  'background/task': BackgroundTaskEvent;
   /**
    * `mode: "workflow"`: the input came from /workflow <prompt> (or a task from an agent in that mode); the turn
    * that takes it gets run_script orchestration guidance, and agents started in it work the same way.
    */
-  'input/accepted': { inputId: InputId; text: string; source: InputSource; mode?: InputMode; /** Delivery intent; absent on v1 logs means `queue`. */ intent?: InputIntent; /** Client idempotency key; durable so retries after a restart do not duplicate input. */ clientMessageId?: string; /** Per-turn JSON Schema for structured output; durable so a queued/crashed input keeps it. */ outputSchema?: JsonSchema; /** Image metadata/locators; bytes live in the session blob store, never inline in the log. */ attachments?: readonly ImageAttachment[] };
+  'input/accepted': {
+    inputId: InputId;
+    text: string;
+    mode?: InputMode;
+    /** Durable client idempotency key. */
+    clientMessageId?: string;
+    outputSchema?: JsonSchema;
+    /** Locators only; bytes live in the session blob store. */
+    attachments?: readonly ImageAttachment[];
+  } & (
+    | { source: InputSource; intent?: Exclude<InputIntent, 'notification'>; notification?: never }
+    | { source: 'peer'; intent: 'notification'; notification: BackgroundTaskNotification }
+  );
   'turn/started': { turnId: TurnId; inputIds: InputId[] };
   /**
-   * Steer inputs claimed at a safe step boundary (after the previous model
+   * Steers and automated notifications claimed at a safe step boundary (after the previous model
    * message's tool results are logged, before the next request). The
-   * projection renders these user messages at this log position, inside the
+   * projection renders each according to its accepted intent at this position, inside the
    * same turn. Consumed by recovery alongside `turn/started`.
    */
   'turn/steered': { turnId: TurnId; inputIds: InputId[] };
@@ -189,6 +204,7 @@ export const DURABLE_EVENTS: ReadonlySet<SessionEventType> = new Set<SessionEven
   'session/created',
   'session/resumed',
   'session/closed',
+  'background/task',
   'input/accepted',
   'turn/steered',
   'output/repair',

@@ -226,9 +226,8 @@ impl SetupState {
             .to_string();
         let mut state = Self::new();
         state.provider = provider;
-        state.kind = ConfigKind::from_wire(
-            draft.get("kind").and_then(Value::as_str).unwrap_or("model"),
-        );
+        state.kind =
+            ConfigKind::from_wire(draft.get("kind").and_then(Value::as_str).unwrap_or("model"));
         state.credential = credential;
         state.base_url = base_url;
         state.model = model;

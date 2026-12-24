@@ -35,14 +35,39 @@ export interface ShellResult {
   stdout: string;
   stderr: string;
   timedOut: boolean;
+  /** Present when a timed-out foreground command was promoted to a tracked background task. */
+  backgroundTask?: ProcessTaskInfo;
+}
+
+export type ProcessTaskStatus = 'running' | 'completed' | 'failed' | 'killed';
+
+/** Live or recently finished shell/process task; process tasks do not require a model. */
+export interface ProcessTaskInfo {
+  /** Unified id, e.g. `shell:bg1`; agent runs use `agent:bg-1`. */
+  id: string;
+  kind: 'process';
+  command: string;
+  status: ProcessTaskStatus;
+  exitCode: number | null;
+  startedAt: number;
+  finishedAt: number | null;
+  /** OS process id when the backend can identify the live process tree. */
+  pid?: number | null;
+  /** Append-only log file for this process when durable logging is enabled. */
+  logPath?: string | null;
+  /** True for a process started by a previous daemon generation and not adopted in memory. */
+  orphaned?: boolean;
 }
 
 /** A command running in the background; output is kept up to a cap, newest kept. */
 export interface BackgroundProcess {
   readonly id: string;
   readonly command: string;
+  readonly startedAt: number;
   /** Output since the last read (stdout and stderr interleaved), and whether bytes were dropped. */
   read(): { output: string; dropped: number };
+  /** Non-destructive tail for UI viewers; newer bytes remain available to shell_output. */
+  peek?(): string;
   /** null while running. */
   exitCode(): number | null | undefined;
   readonly running: boolean;
@@ -62,6 +87,16 @@ export interface ShellCapability {
   spawn?(command: string, options: { sandbox?: 'on' | 'off' }): BackgroundProcess;
   /** Processes started with spawn that have not been removed; for the shell tools of one session. */
   background?(): BackgroundProcess[];
+  /** Safe UI-facing process task records; ids are namespaced by the workspace implementation. */
+  tasks?(): ProcessTaskInfo[];
+  /** Subscribes to process start/exit changes. */
+  subscribeTasks?(listener: () => void): () => void;
+  /** Non-destructive recent output for a task id returned by {@link tasks}. */
+  peekTask?(id: string): string;
+  /** Reads a bounded tail, preferably from the durable task log. */
+  readTaskOutput?(id: string): { output: string; logPath: string | null };
+  /** Kills a task id returned by {@link tasks}. */
+  killTask?(id: string): void;
   /** Kills every background process; the kernel calls it when the session closes. */
   killAll?(): void;
 }

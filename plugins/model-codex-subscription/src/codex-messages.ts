@@ -28,6 +28,9 @@ const userContent = (content: string | readonly unknown[]): unknown[] => {
 };
 
 const convertMessage = (message: ChatMessage): ResponsesInputItem[] => {
+  if (message.role === 'system') {
+    return [{ type: 'message', role: 'system', content: [{ type: 'input_text', text: message.content }] }];
+  }
   if (message.role === 'user') {
     return [{ type: 'message', role: 'user', content: userContent(message.content) }];
   }

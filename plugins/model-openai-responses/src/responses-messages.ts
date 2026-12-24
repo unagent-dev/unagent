@@ -28,6 +28,9 @@ interface AssistantConversionOptions {
 }
 
 const convertMessage = (message: ChatMessage, options: AssistantConversionOptions): ResponsesItem[] => {
+  if (message.role === 'system') {
+    return [{ type: 'message', role: 'system', content: [{ type: 'input_text', text: message.content }] }];
+  }
   if (message.role === 'user') {
     return [{ type: 'message', role: 'user', content: userContent(message.content) }];
   }

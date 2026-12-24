@@ -52,4 +52,19 @@ describe('code presentation without the run_script bridge', () => {
     expect(names).not.toContain('read_file');
     expect(model.requests[0]?.system ?? '').toContain('Code mode (PTC presentation)');
   });
+
+  it('keeps the user task as the auto route when a background notification wakes the session', async () => {
+    const model = new FakeModel([say('ready'), say('noted')]);
+    const { plugins } = testProfile({ model, tools: [dataTool, bridgeTool] });
+    const kernel = await createKernel({ plugins });
+    kernels.push(kernel);
+    const session = await kernel.sessions.create({ cwd: '/w' });
+    await session.setPresentation('auto', 'test');
+    await session.submit('read README.md', 'local');
+    await session.whenIdle();
+    await session.notifyTask({ taskId: 'bg-1', agentName: 'tester', status: 'failed' }, 'fix the failing CI build');
+    await session.whenIdle();
+    expect(model.requests).toHaveLength(2);
+    expect(model.requests[1]?.tools.map((tool) => tool.name)).toContain('read_file');
+  });
 });

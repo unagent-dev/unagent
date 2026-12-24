@@ -138,7 +138,7 @@ describe.skipIf(!sandboxed)('run_script', () => {
   it('fans work out to subagents in parallel; only the combined answer reaches the model', async () => {
     const model = new FakeModel([
       script(`export default async ({ call }) => {
-        const parts = await Promise.all(['north', 'south'].map((name) => call('subagent', { task: 'count ' + name, name, tools: [] })));
+        const parts = await Promise.all(['north', 'south'].map((name) => call('subagent', { task: 'count ' + name, name, tools: [], background: false })));
         return parts.map((part) => part.output.answer).join(' + ');
       };`, ['subagent']),
       (request) => say(request.messages[0]?.role === 'user' && String(request.messages[0].content).includes('north') ? '3' : '4'),
