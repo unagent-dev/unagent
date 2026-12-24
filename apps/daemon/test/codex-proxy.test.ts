@@ -6,6 +6,16 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { defaultProfile, discoveryPluginEntries, discoveryProviderEntry } from '../src/profile.ts';
 import { parseSettings } from '../src/settings.ts';
 
+vi.mock('undici', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('undici')>();
+  return {
+    ...actual,
+    fetch: vi.fn(async () => Response.json({
+      models: [{ slug: 'gpt-6.3-astra', display_name: 'GPT-6.3-Astra' }],
+    })),
+  };
+});
+
 const dirs: string[] = [];
 const oldCodexHome = process.env.CODEX_HOME;
 afterEach(async () => {
@@ -77,9 +87,6 @@ proxy_url = "http://proxy.example:8118"
 
     const entries = discoveryPluginEntries('/data', parsed);
     const scope = new Scope('codex-proxy-discovery');
-    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({
-      models: [{ slug: 'gpt-6.3-astra', display_name: 'GPT-6.3-Astra' }],
-    }));
     try {
       await loadPlugins(scope, entries);
       const source = scope.get('modelSource') as { list: () => Promise<Array<{ name: string; config?: { proxyUrl?: string } }>> };
@@ -87,7 +94,6 @@ proxy_url = "http://proxy.example:8118"
       const codexModel = models.find((model) => model.name === 'codex/gpt-6.3-astra');
       expect(codexModel?.config).toMatchObject({ proxyUrl: 'http://proxy.example:8118/' });
     } finally {
-      fetchMock.mockRestore();
       await scope.dispose();
     }
   });
