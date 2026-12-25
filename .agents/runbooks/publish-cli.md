@@ -2,19 +2,22 @@
 
 Procedure for publishing the `@unagent/cli` package as a fat package: the Node
 daemon bundles in `dist/` plus every native TUI binary under
-`vendor/<platform>-<arch>/`. The GitHub Actions matrix builds all four supported targets
+`vendor/<platform>-<arch>/`. GitHub Actions builds all four supported targets
 (darwin-arm64, darwin-x64, linux-x64, win32-x64) and aggregates them into
 the same package before publishing. The manual steps below are the offline
 fallback; the tag-driven workflow is the supported release path.
 
 ## Triggering packaging and publishing
 
-Pushing to `main` does **not** package or publish anything. There are two
-workflows:
+Pushing to `main` does **not** package or publish anything. The relevant
+workflows are:
 
 - `.github/workflows/ci.yml` runs on pull requests and pushes to `main`:
   typecheck/lint/Vitest plus `cargo test`. It never builds release binaries
   or publishes.
+- `.github/workflows/linux-tui.yml` checks the Linux x64 ABI on PRs that
+  change the release workflows, compatibility check or Rust dependency manifest/lock.
+  It uploads a TUI artifact but never publishes.
 - `.github/workflows/release.yml` builds the four native targets, assembles
   the fat tarball, and publishes only for a `v*` tag or an explicit
   `publish=true` dispatch.
@@ -128,7 +131,7 @@ The count must be 0 (or only the neutral `/build/...` remapped paths).
 
 For each target, build the Rust binary with path remapping and place it at
 packages/cli/vendor/<platform>-<arch>/unagent-tui[.exe] (the local build copies
-the host binary automatically). The CI matrix uploads each binary and the
+the host binary automatically). CI uploads each binary and the
 release job downloads them into these vendor directories.
 
 Then build the platform-independent JS bundles and pack:
@@ -197,11 +200,12 @@ this gate to match the daemon.
 
 ## Automated release (GitHub Actions)
 
-`.github/workflows/release.yml` uses two native build paths, both on non-macOS
+`.github/workflows/release.yml` uses three native build paths on non-macOS
 hosted runners:
 
-- `build-tui` runs on `ubuntu-latest` (linux-x64) and `windows-latest`
-  (win32-x64).
+- `build-tui` builds win32-x64 on `windows-latest`.
+- `build-linux-tui` calls the [Linux TUI workflow](../../.github/workflows/linux-tui.yml)
+  for linux-x64 in an AlmaLinux 8 container.
 - `build-tui-darwin` runs on `ubuntu-latest` and uses the digest-pinned
   `ghcr.io/rust-cross/cargo-zigbuild` image, which includes Rust, Zig and a
   macOS SDK. It cross-compiles `aarch64-apple-darwin` with
@@ -210,7 +214,14 @@ hosted runners:
   uploads the same `tui-darwin-arm64` / `tui-darwin-x64` artifact names used by
   the fat-tarball assembly job.
 
-The workflow aggregates all artifacts into one fat `@unagent/cli` tarball and
+Build the Linux x64 release binary in AlmaLinux 8 (glibc 2.28), not in the
+hosted Ubuntu runner's userspace. A newer build libc can introduce even *weak*
+version requirements that print loader warnings on older machines while still
+exiting zero. The [ABI check](../../.github/scripts/check-tui-glibc.sh) inspects
+ELF version needs and requires clean `--version` output in the baseline image.
+The tarball's Linux TUI must match that verified artifact byte for byte.
+
+The workflow aggregates all four artifacts into one fat `@unagent/cli` tarball and
 uploads it. The TUI uses syntect's pure-Rust `fancy-regex` backend (not
 Oniguruma), has no C build script or native C dependencies, and only shells out
 to macOS `pbcopy`/`open`; that is why Linux cross-compilation works without an
