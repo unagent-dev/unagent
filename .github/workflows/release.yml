@@ -20,6 +20,9 @@ permissions:
   contents: read
 
 jobs:
+  build-linux-tui:
+    uses: ./.github/workflows/linux-tui.yml
+
   build-tui:
     name: Build TUI (${{ matrix.platform }}/${{ matrix.arch }})
     strategy:
@@ -40,13 +43,6 @@ jobs:
             arch: x64
             target: x86_64-apple-darwin
             exe: unagent-tui
-          - os: ubuntu-latest
-            platform: linux
-            arch: x64
-            target: x86_64-unknown-linux-gnu
-            exe: unagent-tui
-          # linux-arm64 intentionally omitted for now: add ubuntu-24.04-arm (or
-          # an aarch64 cross compile) when ARM Linux distribution is needed.
           - os: windows-latest
             platform: win32
             arch: x64
@@ -83,7 +79,7 @@ jobs:
 
   package:
     name: Assemble fat npm tarball
-    needs: build-tui
+    needs: [build-tui, build-linux-tui]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -125,6 +121,7 @@ jobs:
           tgz=$(ls packages/cli/unagent-cli-*.tgz | head -1)
           echo "tarball: $tgz"
           tar -tzf "$tgz" | grep "vendor/"
+          tar -xOzf "$tgz" package/vendor/linux-x64/unagent-tui | cmp - binaries/tui-linux-x64/unagent-tui
       - name: Upload npm tarball
         uses: actions/upload-artifact@v4
         with:

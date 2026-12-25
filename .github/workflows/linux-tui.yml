@@ -1,0 +1,43 @@
+name: Linux x64 TUI (glibc 2.28)
+
+on:
+  workflow_call:
+  pull_request:
+    paths:
+      - .github/workflows/linux-tui.yml
+      - .github/workflows/release.yml
+      - .github/scripts/check-tui-glibc.sh
+      - apps/tui-rs/Cargo.toml
+      - apps/tui-rs/Cargo.lock
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: almalinux:8
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install build tools in the baseline userspace
+        run: |
+          test "$(getconf GNU_LIBC_VERSION)" = 'glibc 2.28'
+          dnf install -y binutils gcc gcc-c++ git jq tar gzip zstd
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/tui-rs
+      - name: Build and verify release binary
+        run: |
+          version=$(jq -er .version packages/cli/package.json)
+          UNAGENT_CLI_VERSION="$version" RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/build" \
+            cargo build --locked --release --manifest-path apps/tui-rs/Cargo.toml
+          bash .github/scripts/check-tui-glibc.sh apps/tui-rs/target/release/unagent-tui "$version"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tui-linux-x64
+          path: apps/tui-rs/target/release/unagent-tui
+          if-no-files-found: error
