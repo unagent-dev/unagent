@@ -31,9 +31,9 @@ survive crashes, and can be resumed exactly where they stopped.
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
-> Early beta. The npm CLI currently bundles the **macOS Apple Silicon
-> (`darwin-arm64`)** TUI; Linux and Windows are built from source (CI builds
-> and tests the Rust TUI on all three).
+> Early beta. The npm CLI bundles the native TUI for **macOS arm64/x64,
+> Linux x64 and Windows x64**. CI cross-compiles the macOS binaries on Linux;
+> the Rust TUI is also tested on Linux and Windows.
 
 ---
 
@@ -118,7 +118,7 @@ Custom, enter the base URL/model and API key or environment-variable name, and
 test/save the connection; the daemon restarts automatically. You can also edit
 `~/.unAgent/settings.toml` manually. `pnpm daemon` runs just the daemon.
 
-Install the published CLI (Apple Silicon macOS for now):
+Install the published CLI (macOS arm64/x64, Linux x64 and Windows x64):
 
 ```sh
 npm i -g @unagent/cli   # or: pnpm add -g @unagent/cli

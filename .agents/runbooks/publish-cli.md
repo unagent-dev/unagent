@@ -200,9 +200,19 @@ this gate to match the daemon.
 
 ## Automated release (GitHub Actions)
 
-The release workflow builds darwin-arm64 and darwin-x64 on `macos-15-intel`,
-win32-x64 on `windows-latest`, and calls the [Linux TUI workflow](../../.github/workflows/linux-tui.yml)
-for linux-x64. Packaging waits for all four artifacts. Linux arm64 is not shipped.
+`.github/workflows/release.yml` uses three native build paths on non-macOS
+hosted runners:
+
+- `build-tui` builds win32-x64 on `windows-latest`.
+- `build-linux-tui` calls the [Linux TUI workflow](../../.github/workflows/linux-tui.yml)
+  for linux-x64 in an AlmaLinux 8 container.
+- `build-tui-darwin` runs on `ubuntu-latest` and uses the digest-pinned
+  `ghcr.io/rust-cross/cargo-zigbuild` image, which includes Rust, Zig and a
+  macOS SDK. It cross-compiles `aarch64-apple-darwin` with
+  `MACOSX_DEPLOYMENT_TARGET=11.0` and `x86_64-apple-darwin` with
+  `MACOSX_DEPLOYMENT_TARGET=10.12`, verifies the Mach-O architecture, and
+  uploads the same `tui-darwin-arm64` / `tui-darwin-x64` artifact names used by
+  the fat-tarball assembly job.
 
 Build the Linux x64 release binary in AlmaLinux 8 (glibc 2.28), not in the
 hosted Ubuntu runner's userspace. A newer build libc can introduce even *weak*
@@ -210,6 +220,19 @@ version requirements that print loader warnings on older machines while still
 exiting zero. The [ABI check](../../.github/scripts/check-tui-glibc.sh) inspects
 ELF version needs and requires clean `--version` output in the baseline image.
 The tarball's Linux TUI must match that verified artifact byte for byte.
+
+The workflow aggregates all four artifacts into one fat `@unagent/cli` tarball and
+uploads it. The TUI uses syntect's pure-Rust `fancy-regex` backend (not
+Oniguruma), has no C build script or native C dependencies, and only shells out
+to macOS `pbcopy`/`open`; that is why Linux cross-compilation works without an
+Xcode toolchain. The cargo-zigbuild image bundles a third-party extracted macOS
+SDK, so keep the image digest pinned and review SDK provenance when updating it.
+The current release still has no Developer ID signing or notarization; if that
+becomes necessary, add a short macOS signing/notarization job rather than
+restoring macOS compile jobs. `codec-smoke` runs on Ubuntu and Windows only,
+because Linux cannot execute Mach-O binaries. It builds only on `v*` tags or
+`workflow_dispatch`; the publish job runs only for a tag or when the dispatch
+`publish` input is true.
 
 One-time setup:
 
@@ -220,5 +243,8 @@ as the GitHub repository secret `NPM_TOKEN`.
 GitHub Release. For a manual beta, run the workflow from the Actions tab with
 `tag=beta` and `publish=true`.
 
-Public repositories get free standard-runner minutes for the current matrix.
-Add linux-arm64 later via the ARM runner or an aarch64 cross compile.
+The release matrix now uses only Ubuntu and Windows hosted runners. Add
+linux-arm64 later via `ubuntu-24.04-arm` or a Linux ARM cross compile. After
+changing TUI code, linker flags or native dependencies, run a local macOS
+`unagent-tui --version` smoke test when possible: Linux CI can verify the
+Mach-O format but cannot execute the macOS binary.
