@@ -197,15 +197,29 @@ this gate to match the daemon.
 
 ## Automated release (GitHub Actions)
 
-`.github/workflows/release.yml` builds the native binary on a matrix of
-`macos-15` (darwin-arm64), `macos-15-intel` (darwin-x64), `ubuntu-latest` (linux-x64)
-and `windows-latest` (win32-x64), aggregates the artifacts into one fat
-`@unagent/cli` tarball, and uploads it. The retired `macos-14` image fails at
-provisioning with `The configuration 'macos-14-arm64-us-default' is not supported`;
-use `macos-15` / `macos-15-intel` (or newer current labels). linux-arm64 is
-intentionally omitted for now (add `ubuntu-24.04-arm` or an aarch64 cross compile
-when needed). The TUI uses syntect's pure-Rust `fancy-regex` backend (not Oniguruma)
-so no C toolchain is required on Windows. It builds only on `v*` tags or
+`.github/workflows/release.yml` uses two native build paths, both on non-macOS
+hosted runners:
+
+- `build-tui` runs on `ubuntu-latest` (linux-x64) and `windows-latest`
+  (win32-x64).
+- `build-tui-darwin` runs on `ubuntu-latest` and uses the digest-pinned
+  `ghcr.io/rust-cross/cargo-zigbuild` image, which includes Rust, Zig and a
+  macOS SDK. It cross-compiles `aarch64-apple-darwin` with
+  `MACOSX_DEPLOYMENT_TARGET=11.0` and `x86_64-apple-darwin` with
+  `MACOSX_DEPLOYMENT_TARGET=10.12`, verifies the Mach-O architecture, and
+  uploads the same `tui-darwin-arm64` / `tui-darwin-x64` artifact names used by
+  the fat-tarball assembly job.
+
+The workflow aggregates all artifacts into one fat `@unagent/cli` tarball and
+uploads it. The TUI uses syntect's pure-Rust `fancy-regex` backend (not
+Oniguruma), has no C build script or native C dependencies, and only shells out
+to macOS `pbcopy`/`open`; that is why Linux cross-compilation works without an
+Xcode toolchain. The cargo-zigbuild image bundles a third-party extracted macOS
+SDK, so keep the image digest pinned and review SDK provenance when updating it.
+The current release still has no Developer ID signing or notarization; if that
+becomes necessary, add a short macOS signing/notarization job rather than
+restoring macOS compile jobs. `codec-smoke` runs on Ubuntu and Windows only,
+because Linux cannot execute Mach-O binaries. It builds only on `v*` tags or
 `workflow_dispatch`; the publish job runs only for a tag or when the dispatch
 `publish` input is true.
 
@@ -218,5 +232,8 @@ as the GitHub repository secret `NPM_TOKEN`.
 GitHub Release. For a manual beta, run the workflow from the Actions tab with
 `tag=beta` and `publish=true`.
 
-Public repositories get free standard-runner minutes for the current matrix.
-Add linux-arm64 later via the ARM runner or an aarch64 cross compile.
+The release matrix now uses only Ubuntu and Windows hosted runners. Add
+linux-arm64 later via `ubuntu-24.04-arm` or a Linux ARM cross compile. After
+changing TUI code, linker flags or native dependencies, run a local macOS
+`unagent-tui --version` smoke test when possible: Linux CI can verify the
+Mach-O format but cannot execute the macOS binary.

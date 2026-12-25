@@ -26,20 +26,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # GitHub-hosted macos-15 arm64 capacity repeatedly leaves jobs
-          # queued until cancellation. Cross-build on the Intel runner until
-          # arm64 hosted capacity is reliably available again.
-          - os: macos-15-intel
-            platform: darwin
-            arch: arm64
-            target: aarch64-apple-darwin
-            exe: unagent-tui
-          # Native Intel runner for the x86_64 macOS binary.
-          - os: macos-15-intel
-            platform: darwin
-            arch: x64
-            target: x86_64-apple-darwin
-            exe: unagent-tui
           - os: ubuntu-latest
             platform: linux
             arch: x64
@@ -81,9 +67,69 @@ jobs:
           path: apps/tui-rs/target/${{ matrix.target }}/release/${{ matrix.exe }}
           if-no-files-found: error
 
+  build-tui-darwin:
+    name: Cross-build TUI (darwin/${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+            deployment_target: "11.0"
+            macho_arch: arm64
+          - arch: x64
+            target: x86_64-apple-darwin
+            deployment_target: "10.12"
+            macho_arch: x86_64
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve CLI version
+        id: cli-version
+        shell: bash
+        run: |
+          version=$(node -p "require('./packages/cli/package.json').version")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Cross-build macOS binary with cargo-zigbuild
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The digest pins the Linux image and its bundled macOS SDK.
+          image='ghcr.io/rust-cross/cargo-zigbuild:latest@sha256:e98041d7748fa23021dc2ceabd710cf86548bdec7e934da7cc6c152f15566e69'
+          target_dir="${RUNNER_TEMP}/cargo-target"
+          mkdir -p "$target_dir"
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE":/io \
+            -v "$target_dir":/target \
+            -w /io \
+            -e CARGO_TARGET_DIR=/target \
+            -e RUSTFLAGS='--remap-path-prefix=/io=/build' \
+            -e UNAGENT_CLI_VERSION="${{ steps.cli-version.outputs.version }}" \
+            -e TARGET="${{ matrix.target }}" \
+            -e MACOSX_DEPLOYMENT_TARGET="${{ matrix.deployment_target }}" \
+            "$image" bash -c '
+              set -euo pipefail
+              cargo zigbuild --release --locked --target "$TARGET" \
+                --manifest-path /io/apps/tui-rs/Cargo.toml
+            '
+      - name: Verify Mach-O architecture
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary="${RUNNER_TEMP}/cargo-target/${{ matrix.target }}/release/unagent-tui"
+          file "$binary"
+          # `file` word order differs between macOS and Ubuntu versions.
+          file "$binary" | grep -qE "Mach-O 64-bit (executable )?${{ matrix.macho_arch }}"
+      - name: Upload native binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: tui-darwin-${{ matrix.arch }}
+          path: ${{ runner.temp }}/cargo-target/${{ matrix.target }}/release/unagent-tui
+          if-no-files-found: error
+
   package:
     name: Assemble fat npm tarball
-    needs: build-tui
+    needs: [build-tui, build-tui-darwin]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -136,8 +182,7 @@ jobs:
     needs: package
     strategy:
       matrix:
-        # Avoid the capacity-constrained macos-15 arm64 pool for release smoke.
-        os: [ubuntu-latest, macos-15-intel, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
