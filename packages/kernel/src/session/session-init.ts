@@ -4,6 +4,7 @@ import type { PluginEventRegistry } from '../host/profile-check.ts';
 import type { EventLog } from '../log/event-log.ts';
 import type { MountRegistry } from '../mounts/registry.ts';
 import type { SessionGrantBroker } from '../tools/session-grants.ts';
+import type { ToolDeferral } from '../tools/deferral.ts';
 import type { PreparedCatalog } from './catalog.ts';
 import { ModelSwitcher } from './model-switch.ts';
 import type { SessionConfig, SessionInit } from './session.ts';
@@ -36,6 +37,7 @@ export interface BuildSessionInitArgs {
   onModelChange?: SessionInit['onModelChange'];
   pluginEvents: PluginEventRegistry;
   maxScriptCalls?: number | null;
+  deferral?: ToolDeferral;
 }
 
 export const createModelSwitcher = (init: SessionInit) =>
@@ -67,4 +69,5 @@ export const buildSessionInit = (args: BuildSessionInitArgs): SessionInit => ({
   ...(args.lineage.depth !== 0 ? {} : { initialEffort: args.config.initialEffort ?? args.initialEffort }),
   ...(args.onModelChange === undefined ? {} : { onModelChange: args.onModelChange }),
   pluginEvents: args.pluginEvents, maxScriptCalls: args.maxScriptCalls,
+  ...(args.deferral === undefined ? {} : { deferral: args.deferral }),
 });

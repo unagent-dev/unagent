@@ -25,6 +25,8 @@ interface Options {
   approval?: 'allow-all' | 'read-only';
   /** Omitted leaves the choice of protocol to the daemon. */
   plugin?: 'model-openai-compat';
+  /** `[agent] defer_tools = false`, for flows that call deferred tools without searching first. */
+  deferTools?: false;
 }
 
 interface Running {
@@ -45,6 +47,8 @@ const start = async (answer: (index: number, request: MockRequest) => MockReply,
     'name = "mock"',
     '[approval]',
     `mode = "${options.approval ?? 'allow-all'}"`,
+    // The default sends only a core set of tool schemas; a flow written against the full list opts out.
+    ...(options.deferTools === false ? ['[agent]', 'defer_tools = false'] : []),
     '',
   ].join('\n'));
   daemon = await startDaemonProcess(sandbox);
@@ -78,7 +82,10 @@ describe('daemon end to end', () => {
 
     expect(outcomeOf(await client.waitFor('turn/completed'))).toEqual({ status: 'completed' });
     expect(await readFile(join(run.sandbox.workspace, 'hello.txt'), 'utf8')).toBe('written by the agent');
-    expect(run.model.requests[0]?.tools).toEqual(expect.arrayContaining(['read_file', 'edit_file', 'shell', 'start_agent']));
+    // Deferred loading is the default: the core tools and tool_search are there, the rest is not.
+    expect(run.model.requests[0]?.tools).toEqual(expect.arrayContaining(['read_file', 'edit_file', 'shell', 'tool_search']));
+    expect(run.model.requests[0]?.tools).not.toContain('start_agent');
+    expect(JSON.stringify(run.model.requests[0]?.messages[0])).toContain('Deferred tools: ');
     expect(texts(run.model.requests[1], 'tool').join()).toContain('wrote 20 bytes to hello.txt');
     expect(client.events.find((event) => event.type === 'model/usage')).toMatchObject({ usage: { input: 100, output: 5, cached: 40 } });
   });
@@ -88,14 +95,16 @@ describe('daemon end to end', () => {
     const idIn = (request: MockRequest): number => Number(/read_output id (\d+)/.exec(JSON.stringify(request.messages))?.[1]);
     const run = await start((index, request) => {
       if (index === 0) return { tool: 'shell', args: { command: `"${process.execPath}" -e "${script}"` } };
-      return index === 1 ? { tool: 'read_output', args: { id: idIn(request), find: 'NEEDLE' } } : { text: 'done' };
+      // read_output is deferred: the model loads it with tool_search before it can be called.
+      if (index === 1) return { tool: 'tool_search', args: { query: 'read_output' } };
+      return index === 2 ? { tool: 'read_output', args: { id: idIn(request), find: 'NEEDLE' } } : { text: 'done' };
     }, compat);
     const { client } = run.daemon;
     const { sessionId } = await client.client.call('session.create', { cwd: run.sandbox.workspace });
     await client.client.call('turn.submit', { sessionId, text: 'find the needle' });
 
     expect(outcomeOf(await client.waitFor('turn/completed'))).toEqual({ status: 'completed' });
-    const [cut, found] = texts(run.model.requests.at(-1), 'tool');
+    const [cut, , found] = texts(run.model.requests.at(-1), 'tool');
     expect(cut).toContain('omitted; read_output id');
     expect(cut).not.toContain('NEEDLE');
     expect(found).toContain('line 2000 NEEDLE');
@@ -178,7 +187,8 @@ describe('daemon end to end', () => {
       (request) => ({ tool: 'memory_forget', args: { id: memoryId(request) } }),
       () => ({ text: 'forgotten' }),
     ];
-    const run = await start((index, request) => answers[index]?.(request) ?? { text: 'done' }, compat);
+    // A tool_search step would change the prompt under test (it shortens the deferred tools list).
+    const run = await start((index, request) => answers[index]?.(request) ?? { text: 'done' }, { ...compat, deferTools: false });
     const { client } = run.daemon;
     const ask = async (text: string): Promise<void> => {
       const { sessionId } = await client.client.call('session.create', { cwd: run.sandbox.workspace });

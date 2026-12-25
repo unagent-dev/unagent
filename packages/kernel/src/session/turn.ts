@@ -5,6 +5,7 @@ import type { Scope } from '../host/scope.ts';
 import { newTurnId } from '../ids.ts';
 import type { EventLog } from '../log/event-log.ts';
 import type { ToolPipeline } from '../tools/pipeline.ts';
+import type { ToolDeferral } from '../tools/deferral.ts';
 import { TurnController, type TurnEnding } from './turn-handle.ts';
 
 /** How long an agent loop has to return after an interrupt. A kernel constant, not a setting. */
@@ -28,6 +29,8 @@ export interface TurnEnv {
   collaborativeAgents?: () => boolean;
   /** Sticky tool presentation; `code` restricts direct data tools and injects SDK guidance. */
   presentation?: () => 'native' | 'code' | 'auto';
+  /** Deferred tool loading of this session; absent sends every tool schema. */
+  deferral?: ToolDeferral;
   /** Session-scoped plugin settings for prompt sections. */
   pluginSettings?: () => Readonly<Record<string, unknown>>;
   scriptHintEvery?: number;

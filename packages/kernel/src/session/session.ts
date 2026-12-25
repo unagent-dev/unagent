@@ -7,6 +7,7 @@ import type { EventLog } from '../log/event-log.ts';
 import { EMPTY_MOUNTS, type MountRegistry } from '../mounts/registry.ts';
 import { MountTable, type MountRef } from '../mounts/table.ts';
 import { ToolPipeline, type ScriptHost } from '../tools/pipeline.ts';
+import type { ToolDeferral } from '../tools/deferral.ts';
 import { createScriptHost } from '../scripts/host.ts';
 import { latestPolicy, normalizePolicy, sessionApprovalInfo } from '../tools/session-policy.ts';
 import { isWorkflowTurn } from '../scripts/workflow.ts';
@@ -65,6 +66,8 @@ export interface SessionInit {
   onModelChange?: (choice: ModelChoice, effort: string | null | undefined) => void;
   /** Plugin event registry, passed to model steps for compaction salvage writes. */
   pluginEvents?: PluginEventRegistry;
+  /** Deferred tool loading, shared with the session's tool_search; absent when every tool is directly visible. */
+  deferral?: ToolDeferral;
 }
 
 const NO_SPAWN = (): SpawnHandle => {
@@ -123,6 +126,7 @@ export class Session {
     this.mounts = new MountTable(init.scope, init.mountable ?? EMPTY_MOUNTS, init.log,
       store === undefined ? undefined : { store, createdBy: { sessionId: init.id, agent: init.name ?? 'main' } });
     this.pipeline = new ToolPipeline({
+      ...(init.deferral === undefined ? {} : { deferral: init.deferral }),
       scope: init.scope, log: init.log, sessionId: init.id, cwd: init.cwd, workspace: init.workspace,
       approvalTimeoutMs: init.config.approvalTimeoutMs, spillChars: init.config.spillChars, now: init.now ?? Date.now,
       sessionPolicy: () => this.approvalPolicyValue, ...(sharedGrants === undefined ? {} : { sharedGrants }),
@@ -383,6 +387,7 @@ export class Session {
         collaborativeAgents: () =>
           this.catalog.view.models.length + this.catalog.view.capabilities.length + this.catalog.view.presets.length > 0,
         presentation: () => this.presentationValue,
+        deferral: this.pipeline.deferral,
         pluginSettings: () => this.init.config.pluginSettings ?? {},
         scriptHintEvery: this.init.config.scriptHintEvery,
         ...(this.init.config.maxSteps === undefined ? {} : { maxSteps: this.init.config.maxSteps }),

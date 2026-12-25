@@ -21,6 +21,7 @@ Its only runtime workspace dependency is `@unagent/contracts`.
 - `src/host/plugin-host.ts`, `src/host/plugin-context.ts` — activation order,
   scopes and disposers.
 - `src/tools/pipeline.ts`, `stages.ts` — tool execution and approval gates.
+- `src/tools/deferral.ts` — which tool schemas a request carries; `tool_search` and the logged `tool/loaded` set.
 - `src/scripts/` and `src/mounts/` — `run_script` host and runtime plugins.
 
 Use the domain doc's **Change surfaces** table to find the owner file for an

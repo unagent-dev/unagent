@@ -1,4 +1,4 @@
-import type { ApprovalPolicyConfig } from '@unagent/contracts';
+import type { ApprovalPolicyConfig, ToolDeferralConfig } from '@unagent/contracts';
 
 /**
  * Runtime limits resolved when a session is created and captured in its
@@ -43,6 +43,8 @@ export interface SessionConfig {
   defaultPresentation?: 'native' | 'code' | 'auto';
   /** Tools removed from the session's schemas and execution, from `[agent] disabled_tools`; subagents inherit it. */
   disabledTools?: readonly string[];
+  /** Deferred tool loading from `[agent] defer_tools` and `[agent] always_loaded_tools`; subagents inherit it. */
+  toolDeferral?: ToolDeferralConfig | null;
   /** Session-scoped plugin settings slices keyed by plugin name. */
   pluginSettings?: Record<string, unknown>;
 }

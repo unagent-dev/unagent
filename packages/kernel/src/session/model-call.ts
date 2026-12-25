@@ -31,9 +31,10 @@ import { requireContext, resolveRequestMessages } from './context.ts';
 import { GenerationTiming, toUsage } from './model-usage.ts';
 import { renderStructuredOutputNote } from './structured-output.ts';
 import { workflowNoteFor } from '../scripts/workflow.ts';
-import { codeProjectionEnabled, isCodeDirectTool, renderCodeModeNote } from '../scripts/code-mode.ts';
 import { routeTask } from '../scripts/route.ts';
 import { historyEpoch } from './history-epoch.ts';
+import { planRequestTools } from './request-tools.ts';
+import { renderDeferredToolsNote, type ToolDeferral } from '../tools/deferral.ts';
 
 export interface ModelCallEnv {
   scope: Scope;
@@ -58,6 +59,8 @@ export interface ModelCallEnv {
   reasoningEffort?: () => string | null | undefined;
   /** Sticky tool presentation; `code` hides data-tool schemas and injects the script binding catalog. */
   presentation?: () => 'native' | 'code' | 'auto';
+  /** Deferred tool loading; absent sends every tool schema. */
+  deferral?: ToolDeferral;
   /** Workflow mode: adds the run_script guidance to the system prompt. */
   workflowMode?: () => boolean;
   /** Whether start_agent catalog collaborators are registered for this session. */
@@ -114,12 +117,13 @@ export const SERVER_SEARCH_NOTE = [
 ].join('\n');
 
 /** run_script guidance is added only in workflow mode (/workflow); by default the model just has the tool. */
-const withNote = (system: string, serverTools: readonly string[], workflowNote?: string, codeNote?: string, structuredNote?: string): string => {
+const withNote = (system: string, serverTools: readonly string[], workflowNote?: string, codeNote?: string, structuredNote?: string, deferralNote?: string): string => {
   const notes = [
     ...(serverTools.includes('web_search') ? [SERVER_SEARCH_NOTE] : []),
     ...(codeNote === undefined ? [] : [codeNote]),
     ...(workflowNote === undefined ? [] : [workflowNote]),
     ...(structuredNote === undefined ? [] : [structuredNote]),
+    ...(deferralNote === undefined ? [] : [deferralNote]),
   ];
   return [system, ...notes].filter((part) => part !== '').join('\n\n');
 };
@@ -147,27 +151,19 @@ const buildRequest = async (env: ModelCallEnv): Promise<ModelRequest> => {
   const configured = env.scope.tryGet('prompt');
   const prompt = configured === undefined ? undefined : requireContract('prompt', configured, PROMPT_CONTRACTS, ['build'], '');
   const allToolDefinitions = env.scope.get('tools').list();
-  // Without the run_script bridge (runner-less profile or a narrowed child
-  // that was not bridged), keep direct schemas so the model is never left
-  // with no usable data tools under code/auto routing.
-  const codePresentation = codeProjectionEnabled(resolveCodePresentation(env), allToolDefinitions.map((tool) => tool.name));
-  const directDefinitions = codePresentation ? allToolDefinitions.filter((tool) => isCodeDirectTool(tool.name)) : allToolDefinitions;
-  const sdkDefinitions = codePresentation ? allToolDefinitions.filter((tool) => !isCodeDirectTool(tool.name)) : [];
-  const tools = directDefinitions.map(({ name, description, input }) => ({ name, description, input }));
-  // Shadow provider-run tools from the full registry even when their schemas move into the script SDK.
-  const serverTools = allowedServerTools(env, allToolDefinitions.map((tool) => tool.name));
+  // With deferred loading a request carries only the always-loaded tools and
+  // the ones tool_search loaded so far; the deferred rest is named in a prompt note.
+  const plan = planRequestTools(allToolDefinitions, env.deferral, resolveCodePresentation(env), allowedServerTools(env, allToolDefinitions.map((tool) => tool.name)));
+  const { visible, deferred, tools, serverTools, codeNote } = plan;
   const effort = env.reasoningEffort?.();
-  const codeNote = codePresentation
-    ? renderCodeModeNote(sdkDefinitions.map(({ name, description, input }) => ({ name, description, input })))
-    : undefined;
   const workflowNote =
-    env.workflowMode?.() === true && allToolDefinitions.some((tool) => tool.name === 'run_script')
+    env.workflowMode?.() === true && visible.some((tool) => tool.name === 'run_script')
       ? workflowNoteFor(env.collaborativeAgents?.() === true)
       : undefined;
   const structuredNote = renderStructuredOutputNote(env.outputSchema);
   const baseSystem =
-    prompt === undefined ? '' : await prompt.build(env.cwd, { toolNames: allToolDefinitions.map((tool) => tool.name) });
-  const system = withNote(await withSections(env, baseSystem), serverTools, workflowNote, codeNote, structuredNote);
+    prompt === undefined ? '' : await prompt.build(env.cwd, { toolNames: visible.map((tool) => tool.name) });
+  const system = withNote(await withSections(env, baseSystem), serverTools, workflowNote, codeNote, structuredNote, renderDeferredToolsNote(deferred));
   return {
     system,
     sessionId: env.log.sessionId,

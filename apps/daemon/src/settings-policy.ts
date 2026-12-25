@@ -12,6 +12,8 @@ export const SESSION_RELOADABLE_SETTING_PATHS = [
   ['agent', 'max_steps'],
   ['agent', 'default_presentation'],
   ['agent', 'disabled_tools'],
+  ['agent', 'defer_tools'],
+  ['agent', 'always_loaded_tools'],
 ] as const;
 
 /** Whole tables whose every key is resolved per session. */

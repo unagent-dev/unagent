@@ -178,6 +178,19 @@ export interface ToolDefinition {
   sessionAllowKey?(input: JsonValue): string;
 }
 
+/**
+ * Deferred tool loading: most tool schemas are withheld from model requests
+ * until the model loads them with `tool_search`.
+ */
+export interface ToolDeferralConfig {
+  /**
+   * Tool names that stay in every request on top of the kernel's built-in core
+   * set (file edits, search, shell, `skill`, `ask_human`). Meant for tools a
+   * host requires the model to call without looking for them first.
+   */
+  alwaysLoaded?: readonly string[];
+}
+
 export interface Workspace {
   readonly root: string;
   fs: FsCapability;

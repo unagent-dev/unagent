@@ -6,8 +6,9 @@ import type { MountSlot } from './mount.ts';
 import type { AgentKind, AgentProfileSpec, BackgroundTaskEvent, BackgroundTaskNotification, MessageKind, TaskStatus } from './multiagent.ts';
 import type { UserInputAnswer, UserInputOption } from './user-input.ts';
 import type { ImageAttachment } from './attachments.ts';
+import type { ToolDeferralConfig } from './tool.ts';
 
-export const SESSION_FORMAT_VERSION = 6;
+export const SESSION_FORMAT_VERSION = 7;
 
 /** `parent`: a task from the agent that started this one. `peer`: a team message from another agent. */
 export type InputSource = 'local' | 'remote' | 'test' | 'parent' | 'peer';
@@ -64,6 +65,12 @@ export interface SessionRuntimeConfig {
   defaultPresentation?: ToolPresentation;
   /** `[agent] disabled_tools` when the session was created: tools it neither sees nor runs. */
   disabledTools?: readonly string[];
+  /**
+   * Deferred tool loading when the session was created (`[agent] defer_tools`);
+   * null or absent sends every tool schema with each request. The tools loaded
+   * since are the logged `tool/loaded` events.
+   */
+  toolDeferral?: ToolDeferralConfig | null;
   /**
    * Session-scoped settings slices for prompt/section plugins keyed by plugin
    * name (for example `memory-local`). Generic and JSON-safe; plugins validate
@@ -162,6 +169,11 @@ export interface SessionEventMap {
   };
   /** Session tool presentation changed; replayed on resume. `code` exposes run_script as the data-tool entry. */
   'presentation/changed': { presentation: ToolPresentation; by: string };
+  /**
+   * A tool_search call loaded deferred tools; from here on their schemas join
+   * each request. Replay rebuilds the loaded set from these events.
+   */
+  'tool/loaded': { callId: CallId; names: string[] };
   'tool/started': { callId: CallId };
   'tool/result': { callId: CallId; result: ToolResult };
   'tool/late-result': { callId: CallId };
@@ -208,6 +220,7 @@ export const DURABLE_EVENTS: ReadonlySet<SessionEventType> = new Set<SessionEven
   'input/accepted',
   'turn/steered',
   'output/repair',
+  'tool/loaded',
   'tool/started',
   'approval/resolved',
   'user-input/resolved',

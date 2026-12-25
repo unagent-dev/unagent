@@ -10,12 +10,12 @@ describe('sessionConfigFromSettings', () => {
     const configured = sessionConfigFromSettings(parse(`${MODEL}\n[agent]\nmax_steps = 200\n`));
     expect(configured.maxSteps).toBe(200);
     expect(configured.maxContextTokens).toBe(1_000_000);
-    expect(Object.keys(configured).sort()).toEqual(['approvalBaseline', 'maxContextTokens', 'maxSteps', 'pluginSettings']);
+    expect(Object.keys(configured).sort()).toEqual(['approvalBaseline', 'maxContextTokens', 'maxSteps', 'pluginSettings', 'toolDeferral']);
 
     const absent = sessionConfigFromSettings(parse(MODEL));
     expect(absent.maxSteps).toBeUndefined();
     expect(Object.prototype.hasOwnProperty.call(absent, 'maxSteps')).toBe(false);
-    expect(Object.keys(absent).sort()).toEqual(['approvalBaseline', 'maxContextTokens', 'pluginSettings']);
+    expect(Object.keys(absent).sort()).toEqual(['approvalBaseline', 'maxContextTokens', 'pluginSettings', 'toolDeferral']);
   });
 
   it('maps [agent] disabled_tools, omits it when unset and rejects anything but tool names', () => {
@@ -24,6 +24,17 @@ describe('sessionConfigFromSettings', () => {
     expect(sessionConfigFromSettings(parse(MODEL))).not.toHaveProperty('disabledTools');
     for (const bad of ['"channel_open"', '[1]', '["channel_*"]']) {
       expect(() => settings(bad)).toThrow(/agent.disabled_tools must be a list of exact tool names/);
+    }
+  });
+
+  it('maps [agent] defer_tools (on unless set to false) and always_loaded_tools', () => {
+    expect(sessionConfigFromSettings(parse(MODEL)).toolDeferral).toEqual({});
+    expect(sessionConfigFromSettings(parse(`${MODEL}\n[agent]\ndefer_tools = true\nalways_loaded_tools = ["web_fetch", "web_fetch"]\n`)).toolDeferral).toEqual({ alwaysLoaded: ['web_fetch'] });
+    // Off wins over the extra names, which then mean nothing.
+    // Off is an explicit null, so a resumed session keeps it off over the on-by-default setting.
+    expect(sessionConfigFromSettings(parse(`${MODEL}\n[agent]\ndefer_tools = false\nalways_loaded_tools = ["web_fetch"]\n`)).toolDeferral).toBeNull();
+    for (const bad of ['defer_tools = "true"', 'always_loaded_tools = ["web_*"]']) {
+      expect(() => parse(`${MODEL}\n[agent]\n${bad}\n`)).toThrow(/agent\.(defer_tools must be true or false|always_loaded_tools must be a list of exact tool names)/);
     }
   });
 
@@ -71,7 +82,7 @@ args = ["-y", "server-github"]
     expect(first.maxSteps).toBe(200);
     expect(first.maxContextTokens).toBe(1_000_000);
     expect(first.approvalBaseline).toEqual({ mode: 'ask', allowTools: ['read_file'], denyTools: ['shell'], allowCriticalRemoval: false });
-    expect(Object.keys(first).sort()).toEqual(['approvalBaseline', 'maxContextTokens', 'maxSteps', 'pluginSettings']);
+    expect(Object.keys(first).sort()).toEqual(['approvalBaseline', 'maxContextTokens', 'maxSteps', 'pluginSettings', 'toolDeferral']);
     expect(first.pluginSettings).toEqual({
       'memory-local': { mode: 'manual', useMemories: true, maxSectionChars: 12000, registerTools: true },
     });
