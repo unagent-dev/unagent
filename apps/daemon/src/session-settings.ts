@@ -34,6 +34,9 @@ export const sessionConfigFromSettings = (settings: Settings): Partial<SessionCo
   toolDeferral: settings.deferTools === false
     ? null
     : { ...(settings.alwaysLoadedTools === undefined ? {} : { alwaysLoaded: [...settings.alwaysLoadedTools] }) },
+  // A global operator setting rather than a per-session snapshot: the kernel lets the current
+  // value win on resume and pushes a `/autocompact` change to every live session.
+  ...(settings.autoCompactTokens === undefined ? {} : { autoCompactTokens: settings.autoCompactTokens }),
   ...(settings.steer?.envelope === undefined ? {} : { steerEnvelope: settings.steer.envelope }),
   // Session-scoped slice consumed by the memory-local prompt section and the
   // per-session tool hook. The store and scheduler stay process-level.

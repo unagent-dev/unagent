@@ -1,5 +1,6 @@
 import { definePlugin, type CommandDefinition } from '@unagent/contracts';
 import { approvalCommand } from './approval.ts';
+import { autocompactCommand } from './autocompact.ts';
 import { compactionRatioCommand } from './compaction-ratio.ts';
 import { codeCommand } from './code.ts';
 import { initCommand } from './init.ts';
@@ -7,6 +8,7 @@ import { modelCommand } from './model.ts';
 import { workflowCommand } from './workflow.ts';
 
 export { approvalCommand } from './approval.ts';
+export { autocompactCommand } from './autocompact.ts';
 export { compactionRatioCommand } from './compaction-ratio.ts';
 export { codeCommand } from './code.ts';
 export { initCommand, KNOWLEDGE_INIT_PROMPT } from './init.ts';
@@ -22,7 +24,7 @@ export const exitCommand: CommandDefinition = {
   run: async () => ({ actions: [{ type: 'exit' }] }),
 };
 
-export const CORE_COMMANDS: readonly CommandDefinition[] = [exitCommand, initCommand, approvalCommand, modelCommand, compactionRatioCommand, codeCommand, workflowCommand];
+export const CORE_COMMANDS: readonly CommandDefinition[] = [exitCommand, initCommand, approvalCommand, modelCommand, compactionRatioCommand, codeCommand, autocompactCommand, workflowCommand];
 
 /** Built-in slash commands. Other plugins add theirs the same way, through the `commands` service. */
 export const commandsCore = definePlugin<undefined>({

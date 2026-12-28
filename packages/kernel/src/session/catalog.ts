@@ -5,6 +5,7 @@ import {
   type PluginEntry,
   type AgentCatalogView,
   type AgentProfileSpec,
+  type SessionId,
 } from '@unagent/contracts';
 import { loadPlugins } from '../host/plugin-host.ts';
 import type { Scope } from '../host/scope.ts';
@@ -89,6 +90,20 @@ export class PreparedCatalog {
   constructor(catalog: Required<AgentCatalog>, view: AgentCatalogView) {
     this.catalog = catalog;
     this.view = view;
+  }
+
+  /**
+   * Rebuilds the composition a resumed session was logged with. Nothing may
+   * be substituted silently: a session composed from entries that are gone
+   * fails to resume instead of running on another model or capability.
+   */
+  resolveLogged(sessionId: SessionId, spec: AgentProfileSpec | undefined): Composition | null {
+    if (spec === undefined) return null;
+    try {
+      return this.resolve(spec);
+    } catch (error) {
+      throw new HarnessError('config_invalid', `session ${sessionId} was composed from catalog entries that are gone: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   resolve(raw: unknown): Composition {

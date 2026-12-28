@@ -23,7 +23,7 @@ import { attachSessionMcpServers, createSessionMcpHook } from './session-mcp.ts'
 import { createSessionCatalogResolver } from './session-catalog.ts';
 import { resolveCliVersion } from './version.ts';
 import { createModelDiscovery, createSessionModelResolver } from './session-models.ts';
-import { selectedModelTarget, writeSelectedTriggerRatio, writeSelectedModel } from './settings-write.ts';
+import { selectedModelTarget, writeAutoCompactTokens, writeSelectedModel, writeSelectedTriggerRatio } from './settings-write.ts';
 import { createSetupController, type SetupInitialState } from './setup.ts';
 import { setupProfile } from './setup-profile.ts';
 
@@ -98,6 +98,25 @@ let onModelChange:
   | ((choice: ModelChoice, effort: string | null | undefined, contextWindow: number) => Promise<void>)
   | undefined;
 let selectedTriggerRatio: number | undefined;
+/** Writes the `/autocompact` limit back to settings.toml; unset with --profile, which has no settings file. */
+let onAutoCompactChange: ((tokens: number | null) => Promise<void>) | undefined;
+
+/** Persist a `/autocompact` limit before the kernel applies it: a failed write must change nothing. */
+const persistAutoCompact = (file: string) =>
+  async (tokens: number | null): Promise<void> => {
+    await writeAutoCompactTokens(file, tokens);
+    // The daemon's own write is not a change it should be restarted for. The
+    // cap is saved by now, so failing to note that is logged, not reported as a failed save.
+    try {
+      loadedSettings = {
+        path: file,
+        hash: hashText(await readFile(file, 'utf8')),
+        restartHash: await restartRequiredSettingsHash(file),
+      };
+    } catch (error) {
+      console.error(`unagent-daemon: could not refresh the settings hash after saving the auto-compaction limit: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
 
 /** Remember the model a session switched to, so the next daemon start runs it. */
 const rememberModel = (file: string, settings: Settings) =>
@@ -188,6 +207,7 @@ const buildDefaultPlugins = async (): Promise<DefaultPluginsPreparation> => {
   initialEffort = settings.selectedEffort;
   backgroundTaskMaxPerSession = settings.backgroundTasks.maxAgentTasks;
   onModelChange = rememberModel(file, settings);
+  onAutoCompactChange = persistAutoCompact(file);
   return { plugins: defaultProfile(dataDir, settings) };
 };
 
@@ -259,6 +279,7 @@ const kernelOptions = setupMode
       onModelChange: (choice: ModelChoice, effort: string | null | undefined, contextWindow: number) =>
         void onModelChange?.(choice, effort, contextWindow),
       onCompactionRatioChange: (ratio: number) => void rememberCompactionRatio(settingsFile)(ratio),
+      ...(onAutoCompactChange === undefined ? {} : { onAutoCompactChange }),
     };
 const kernel = await createKernel(kernelOptions).catch(async (error: unknown) => {
   // Structurally valid settings can still fail when a model plugin resolves its

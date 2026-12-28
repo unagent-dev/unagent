@@ -47,8 +47,8 @@ export interface Settings extends CodexDetection {
   disabledTools?: string[];
   /** `[agent] defer_tools`: false turns deferred tool loading off; absent means on. */
   deferTools?: boolean;
-  /** `[agent] always_loaded_tools`: tool names kept in every request on top of the core set while tools are deferred. */
-  alwaysLoadedTools?: string[];
+  /** `[agent] always_loaded_tools`: tool names kept in every request on top of the core set while tools are deferred. */ alwaysLoadedTools?: string[];
+  /** `[agent] auto_compact`: context limit every session auto-compacts at (set with `/autocompact`); absent means the model's window. */ autoCompactTokens?: number;
   /** `[steer]`: mid-turn steer presentation options. */
   steer?: { envelope?: boolean };
   /** `[mcp.servers.<name>]`: the MCP servers the daemon connects to; see mcp-settings.ts. */
@@ -130,11 +130,7 @@ const readThinking = (file: string, model: Record<string, unknown>): Pick<ModelS
   };
 };
 
-const readWebSearch = (file: string, model: Record<string, unknown>): Pick<ModelSettings, 'webSearch'> => {
-  if (model.web_search === undefined) return {};
-  if (typeof model.web_search !== 'boolean') fail(file, 'model.web_search must be true or false');
-  return { webSearch: model.web_search as boolean };
-};
+const readWebSearch = (file: string, model: Record<string, unknown>): Pick<ModelSettings, 'webSearch'> => model.web_search === undefined ? {} : typeof model.web_search === 'boolean' ? { webSearch: model.web_search } : fail(file, 'model.web_search must be true or false');
 
 const readModel = (file: string, raw: unknown): ModelSettings => {
   const model = readTable(file, raw, 'model');

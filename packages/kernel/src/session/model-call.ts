@@ -1,6 +1,4 @@
 import {
-  CONTEXT_COMPACTOR_CONTRACTS,
-  HarnessError,
   PROMPT_CONTRACTS,
   asCallId,
   estimateRequestTokens,
@@ -26,7 +24,8 @@ import type { Scope } from '../host/scope.ts';
 import type { EventLog } from '../log/event-log.ts';
 import { streamWithRetry } from './model-retry.ts';
 import { newCallId } from '../ids.ts';
-import { latestObservedInput, measurePressure, type SalvageState } from './context-pressure.ts';
+import { compactorFor } from './context-limit.ts';
+import { latestObservedInput, measurePressure, readContextLimit, type ContextLimitSource, type SalvageState } from './context-pressure.ts';
 import { requireContext, resolveRequestMessages } from './context.ts';
 import { GenerationTiming, toUsage } from './model-usage.ts';
 import { renderStructuredOutputNote } from './structured-output.ts';
@@ -39,7 +38,9 @@ import { renderDeferredToolsNote, type ToolDeferral } from '../tools/deferral.ts
 export interface ModelCallEnv {
   scope: Scope;
   cwd: string;
-  maxContextTokens: number;
+  maxContextTokens: ContextLimitSource;
+  /** The operator's `/autocompact` cap when one is in effect, named in an over-limit failure. */
+  autoCompactCap?: () => number | undefined;
   turnId: TurnId;
   events: () => readonly SessionEvent[];
   append: (draft: SessionEventDraft) => Promise<unknown>;
@@ -219,16 +220,7 @@ const stream = async (env: ModelCallEnv, request: ModelRequest, step: number, si
 };
 
 /** Reads the optional compactor without throwing when its contract is wrong. */
-const getCompactor = (env: ModelCallEnv): ContextCompactor | undefined => {
-  const service = env.scope.tryGet('contextCompactor');
-  if (service === undefined || env.pluginEvents === undefined) return undefined;
-  // Only `salvage` is a method; `owner` is a string checked separately below.
-  const compactor = requireContract('contextCompactor', service, CONTEXT_COMPACTOR_CONTRACTS, ['salvage'], '') as ContextCompactor;
-  if (typeof compactor.owner !== 'string' || compactor.owner === '') {
-    throw new HarnessError('contract_violation', 'contextCompactor must declare its owning plugin name in `owner`');
-  }
-  return compactor;
-};
+const getCompactor = (env: ModelCallEnv): ContextCompactor | undefined => compactorFor(env.scope, env.pluginEvents);
 
 /**
  * One salvage attempt through the optional contextCompactor service. The
@@ -242,7 +234,7 @@ const trySalvage = async (env: ModelCallEnv, estimate: number, signal: AbortSign
     return await compactor.salvage({
       sessionId: env.log.sessionId,
       estimate,
-      limit: env.maxContextTokens,
+      limit: readContextLimit(env.maxContextTokens),
       events: env.events(),
       signal,
       report: (progress) => env.onCompactProgress?.(progress),
@@ -282,19 +274,22 @@ const streamWithRecovery = async (
   signal: AbortSignal,
   deps: RecoveryDeps,
 ): Promise<StepOutcome> => {
+  const limit = readContextLimit(env.maxContextTokens);
   const outcome = await streamStep(env, request, step, signal);
   if (outcome.kind !== 'message' || !isEmptyTerminal(outcome.message)) return outcome;
 
   const { state, compactor, pressure } = deps;
   if (state.settledAt === undefined && compactor !== undefined) {
     state.settledAt = estimateTokens(request);
+    state.settledLimit = limit;
     // The empty reply's own usage now records the real prompt size, so prefer it for the keep-pressure choice.
     const salvagePressure = Math.max(pressure, latestObservedInput(env.events(), compactor.owner) ?? 0);
     const salvaged = await trySalvage(env, salvagePressure, signal);
     if (salvaged) {
       const rebuilt = await buildRequest(env);
       state.settledAt = estimateTokens(rebuilt);
-      if (state.settledAt <= env.maxContextTokens) {
+      state.settledLimit = limit;
+      if (state.settledAt <= limit) {
         const retry = await streamStep(env, rebuilt, step, signal);
         if (retry.kind === 'message' && isEmptyTerminal(retry.message)) return failEmptyStep(env, step, retry.message);
         return retry;
@@ -313,6 +308,7 @@ const streamWithRecovery = async (
  * message, the partial message of an interrupted stream, or the failed attempt.
  */
 export const runModelStep = async (env: ModelCallEnv, step: number, signal: AbortSignal): Promise<StepOutcome> => {
+  const limit = readContextLimit(env.maxContextTokens);
   const { turnId } = env;
   const request = await buildRequest(env);
   const estimate = estimateTokens(request);
@@ -321,12 +317,16 @@ export const runModelStep = async (env: ModelCallEnv, step: number, signal: Abor
   const { pressure, overLimit, salvageDue } = measurePressure({ ...env, compactionTriggerRatio: env.compactionTriggerRatio?.() }, estimate, compactor, state);
   if (salvageDue) {
     state.settledAt = estimate;
+    state.settledLimit = limit;
     const salvaged = await trySalvage(env, pressure, signal);
     if (salvaged) {
       const rebuilt = await buildRequest(env);
       const rebuiltEstimate = estimateTokens(rebuilt);
+      // The cap may have been raised or cleared while the summary streamed: judge the rebuilt request by the limit in effect now.
+      const limitNow = readContextLimit(env.maxContextTokens);
       state.settledAt = rebuiltEstimate;
-      if (rebuiltEstimate > env.maxContextTokens) return failStep(env, turnId, step, rebuiltEstimate);
+      state.settledLimit = limitNow;
+      if (rebuiltEstimate > limitNow) return failStep(env, turnId, step, rebuiltEstimate);
       return streamWithRecovery(env, rebuilt, step, signal, { state, compactor, pressure });
     }
     if (overLimit) {
@@ -334,7 +334,7 @@ export const runModelStep = async (env: ModelCallEnv, step: number, signal: Abor
       // already applied a checkpoint while this salvage waited or declined.
       const rebuilt = await buildRequest(env);
       const rebuiltEstimate = estimateTokens(rebuilt);
-      if (rebuiltEstimate <= env.maxContextTokens) {
+      if (rebuiltEstimate <= readContextLimit(env.maxContextTokens)) {
         return streamWithRecovery(env, rebuilt, step, signal, { state, compactor, pressure });
       }
       return failStep(env, turnId, step, rebuiltEstimate);
@@ -346,7 +346,8 @@ export const runModelStep = async (env: ModelCallEnv, step: number, signal: Abor
 };
 
 const failStep = async (env: ModelCallEnv, turnId: TurnId, step: number, estimate: number): Promise<StepOutcome> => {
-  const error = `request is about ${estimate} tokens, above the ${env.maxContextTokens} token limit`;
+  const limit = readContextLimit(env.maxContextTokens);
+  const error = `request is about ${estimate} tokens, above the ${limit} token limit${env.autoCompactCap?.() === undefined ? '' : ' set by /autocompact; raise it with /autocompact <limit> or clear it with /autocompact off'}`;
   await env.append({ type: 'model/attempt', turnId, step, error, partialText: '' });
   return { kind: 'failed', error };
 };

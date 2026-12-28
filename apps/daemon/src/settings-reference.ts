@@ -182,7 +182,7 @@ export const SETTINGS_REFERENCE_TEMPLATE = `# ==================================
 # =============================================================================
 # 3) AGENT LIMITS
 # -----------------------------------------------------------------------------
-# Bounds on a single turn / script run. All optional; unset means no limit.
+# Bounds on a single turn / script run, and the context limit (auto_compact, written by /autocompact). All optional.
 # =============================================================================
 # [agent]
 # # Maximum model requests (steps) per turn for every agent; stops runaway loops. Positive integer.

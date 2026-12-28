@@ -45,6 +45,21 @@ describe('sessionConfigFromSettings', () => {
     }
   });
 
+  it('maps [agent] auto_compact to autoCompactTokens, omits it when unset and rejects anything but a positive integer', () => {
+    expect(sessionConfigFromSettings(parse(`${MODEL}\n[agent]\nauto_compact = 400000\n`)).autoCompactTokens).toBe(400_000);
+    const absent = sessionConfigFromSettings(parse(MODEL));
+    expect(Object.prototype.hasOwnProperty.call(absent, 'autoCompactTokens')).toBe(false);
+    for (const bad of ['0', '999', '-5', '1.5', '"400k"', '1e30']) {
+      expect(() => parse(`${MODEL}\n[agent]\nauto_compact = ${bad}\n`)).toThrow(/agent\.auto_compact must be a whole number of tokens of at least 1000/);
+    }
+  });
+
+  it('maps tool deferral and auto compaction together without dropping either setting', () => {
+    const config = sessionConfigFromSettings(parse(`${MODEL}\n[agent]\ndefer_tools = true\nalways_loaded_tools = ["web_fetch"]\nauto_compact = 400000\n`));
+    expect(config.toolDeferral).toEqual({ alwaysLoaded: ['web_fetch'] });
+    expect(config.autoCompactTokens).toBe(400_000);
+  });
+
   it('maps [agent] default_presentation to defaultPresentation and omits it when unset', () => {
     const code = sessionConfigFromSettings(parse(`${MODEL}\n[agent]\ndefault_presentation = "code"\n`));
     expect(code.defaultPresentation).toBe('code');

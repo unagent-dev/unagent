@@ -1,4 +1,4 @@
-import { HarnessError } from '@unagent/contracts';
+import { HarnessError, MIN_AUTO_COMPACT_TOKENS } from '@unagent/contracts';
 import { isToolName } from '@unagent/kernel';
 
 /** `[agent]` numeric and presentation limits validated from settings.toml. */
@@ -17,6 +17,8 @@ export interface AgentLimitsSettings {
   deferTools?: boolean;
   /** `[agent] always_loaded_tools`: tool names kept in every request on top of the core set while tools are deferred. */
   alwaysLoadedTools?: string[];
+  /** `[agent] auto_compact`: context limit every session auto-compacts at (set with `/autocompact`); absent means the model's window. */
+  autoCompactTokens?: number;
 }
 
 const fail = (file: string, message: string): never => {
@@ -89,6 +91,16 @@ const readAlwaysLoadedTools = (file: string, raw: unknown): string[] | undefined
   return [...new Set(value as string[])];
 };
 
+/** `[agent] auto_compact`: a whole token count; the effective limit is the smaller of it and the model's window. */
+const readAutoCompactTokens = (file: string, raw: unknown): number | undefined => {
+  const value = agentTable(file, raw)?.auto_compact;
+  if (value === undefined) return undefined;
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < MIN_AUTO_COMPACT_TOKENS) {
+    fail(file, `agent.auto_compact must be a whole number of tokens of at least ${MIN_AUTO_COMPACT_TOKENS}, such as 400000`);
+  }
+  return value as number;
+};
+
 /** Reads every `[agent]` limit; absent keys stay absent so callers can distinguish unset. */
 export const readAgentLimits = (file: string, raw: unknown): AgentLimitsSettings => {
   const maxSteps = readAgentLimit(file, raw, 'max_steps');
@@ -98,6 +110,7 @@ export const readAgentLimits = (file: string, raw: unknown): AgentLimitsSettings
   const disabledTools = readDisabledTools(file, raw);
   const deferTools = readDeferTools(file, raw);
   const alwaysLoadedTools = readAlwaysLoadedTools(file, raw);
+  const autoCompactTokens = readAutoCompactTokens(file, raw);
   return {
     ...(maxSteps === undefined ? {} : { maxSteps }),
     ...(maxScriptCalls === undefined ? {} : { maxScriptCalls }),
@@ -106,5 +119,6 @@ export const readAgentLimits = (file: string, raw: unknown): AgentLimitsSettings
     ...(disabledTools === undefined ? {} : { disabledTools }),
     ...(deferTools === undefined ? {} : { deferTools }),
     ...(alwaysLoadedTools === undefined ? {} : { alwaysLoadedTools }),
+    ...(autoCompactTokens === undefined ? {} : { autoCompactTokens }),
   };
 };
