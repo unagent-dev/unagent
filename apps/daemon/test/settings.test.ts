@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { SETTINGS_TEMPLATE, allowAllRootWarning, applyEnvOverrides, defaultProfile, loadSettings, parseSettings } from '../src/index.ts';
+import { selectedModel } from '../src/model-settings.ts';
 import { DEFAULT_MEMORY_SETTINGS, readMemorySettings } from '../src/memory-settings.ts';
 
 const tempDir = async (): Promise<string> => mkdtemp(join(tmpdir(), 'unagent-settings-'));
@@ -121,6 +122,8 @@ describe('settings.toml', () => {
     expect(applyEnvOverrides(settings, { UNAGENT_ALLOW_CRITICAL_REMOVAL: 'false' }).approval.allowCriticalRemoval).toBe(false);
     expect(applyEnvOverrides(settings, {})).toEqual(settings);
   });
+
+  it('reads selected_model tuning and lets env override it', () => { const configured = parse(`${MODEL}[selected_model]\nname = "default"\ncontext_window = 200000\ntrigger_ratio = 0.6\n`); expect(configured.selectedContextWindow).toBe(200_000); expect(configured.selectedTriggerRatio).toBe(0.6); expect(selectedModel(configured).contextWindow).toBe(200_000); const env = applyEnvOverrides(configured, { UNAGENT_CONTEXT_WINDOW: '1M', UNAGENT_COMPACTION_TRIGGER_RATIO: '0.7' }); expect(selectedModel(env).contextWindow).toBe(1_000_000); expect(env.selectedTriggerRatio).toBe(0.7); expect(applyEnvOverrides(configured, { UNAGENT_MODEL_CONTEXT_WINDOW: '200k', UNAGENT_TRIGGER_RATIO: '0.8' }).selectedTriggerRatio).toBe(0.8); });
 
   it('warns only when allow-all runs as root', () => {
     expect(allowAllRootWarning(0, 'allow-all')).toContain('root');

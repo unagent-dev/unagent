@@ -62,6 +62,7 @@ export const createCommandContext = (args: string, cwd: string, events?: readonl
     setModel: async () => 'now',
     presentation: () => 'auto',
     setPresentation: async () => undefined,
+    setCompactionTriggerRatio: async () => undefined,
     submit: async () => undefined,
     appendEvent: async () => undefined,
   };

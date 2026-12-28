@@ -2,7 +2,7 @@ import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { renderSelectedModel, writeSelectedModel } from '../src/settings-write.ts';
+import { renderSelectedModel, renderSelectedTriggerRatio, writeSelectedModel } from '../src/settings-write.ts';
 
 const FILE = `# keep this comment
 [providers.deepseek]
@@ -37,6 +37,28 @@ describe('writing selected_model back', () => {
     await writeFile(file, text, { mode: 0o600 });
     await writeSelectedModel(file, { name: 'a' });
     expect(await readFile(file, 'utf8')).toBe(text);
+  });
+});
+
+describe('writing context_window inside [selected_model]', () => {
+  it('adds and replaces the context window while preserving effort', () => {
+    const next = renderSelectedModel(FILE, { provider: 'relay', model: 'm' }, 'high', 200_000);
+    expect(next).toContain('[selected_model]\nprovider = "relay"\nmodel = "m"\nreasoning_effort = "high"\ncontext_window = 200000\n');
+
+    const replaced = renderSelectedModel(next, { provider: 'relay', model: 'm' }, 'high', 1_000_000);
+    expect(replaced.match(/context_window/g)).toHaveLength(1);
+    expect(replaced).toContain('context_window = 1000000');
+  });
+
+  it('removes a stale context window when the daemon does not persist an override', () => {
+    const text = '[selected_model]\nname = "a"\ncontext_window = 200000\n';
+    expect(renderSelectedModel(text, { name: 'a' })).toBe('[selected_model]\nname = "a"\n');
+  });
+
+  it('writes trigger_ratio into [selected_model] only', () => {
+    const next = renderSelectedTriggerRatio(FILE, 0.6);
+    expect(next).toContain('[selected_model]\nname = "deepseek-flash"\ntrigger_ratio = 0.6');
+    expect(next).not.toContain('[compaction]');
   });
 });
 

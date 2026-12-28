@@ -11,7 +11,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use crate::attachments;
 use crate::model::{
     App, PendingInput, PendingKind, PlanStatus, PlanStep, Row, RowKind, Tone,
-    TranscriptRenderCache, APPROVAL_CHOICES,
+    TranscriptRenderCache, AGENT_PANEL_WINDOW, APPROVAL_CHOICES,
 };
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -58,7 +58,7 @@ fn draw_main(frame: &mut Frame, app: &mut App, area: Rect) {
     let plan_height = if show_plan {
         u16::try_from(visible_plan_steps(&app.plan_steps).len() + PLAN_AREA_EXTRA_ROWS).unwrap_or(1)
     } else {
-        1
+        0
     };
     // Pending steer/queue tray directly above the composer (root session only).
     let pending_height = if app.agent_history.is_none() {
@@ -78,10 +78,18 @@ fn draw_main(frame: &mut Frame, app: &mut App, area: Rect) {
     } else {
         0
     };
+    let main_task_height = u16::from(!app.main_running_tasks().is_empty());
+    let code_mode_height = u16::from(
+        app.presentation
+            .as_deref()
+            .is_some_and(|mode| matches!(mode, "code" | "auto")),
+    );
     let aux_height = plan_height
         .saturating_add(compact_height)
         .saturating_add(attachment_height)
-        .saturating_add(pending_height);
+        .saturating_add(pending_height)
+        .saturating_add(main_task_height)
+        .saturating_add(code_mode_height);
     let composer_width = area.width.saturating_sub(COMPOSER_PAD_X * 2);
     let composer_content_height = u16::try_from(
         wrap_input(&app.input, app.cursor, usize::from(composer_width.max(1)))
@@ -104,10 +112,10 @@ fn draw_main(frame: &mut Frame, app: &mut App, area: Rect) {
     } else {
         0
     };
-    // transcript(3) + plan/badge + pending dock + composer + gap + command menu + five status rows.
+    // transcript(3) + auxiliary status stack + composer + gap + command menu + five status rows.
     let fixed_height =
         3 + approval_height + aux_height + composer_height + 1 + command_menu_height + 5;
-    let agent_panel_height = if !app.has_panel_items() {
+    let agent_panel_height = if !app.has_agent_panel() {
         0
     } else {
         area.height.saturating_sub(fixed_height).clamp(1, 10)
@@ -142,7 +150,7 @@ fn draw_main(frame: &mut Frame, app: &mut App, area: Rect) {
     };
 
     // Index map:
-    // 0 transcript · 1 approval · 2 ask_human · 3 plan/badge · 4 composer ·
+    // 0 transcript · 1 approval · 2 ask_human · 3 auxiliary status stack · 4 composer ·
     // 5 gap · 6 command menu · 7/9/11 status rows · 8/10 spacers · 12 agent panel.
     let chunks = Layout::vertical([
         Constraint::Min(3),
@@ -168,49 +176,60 @@ fn draw_main(frame: &mut Frame, app: &mut App, area: Rect) {
     } else {
         draw_transcript(frame, app, chunks[0]);
     }
-    // chunks[3] is the auxiliary area directly above the composer: the plan/
-    // badge slot on top and the pending steer/queue dock below. The
-    // presentation tag stays pinned at the area's top-right even while a plan
-    // occupies the slot; draw_plan leaves its first row blank for the badge.
+    // chunks[3] stacks status surfaces above the composer. From the composer
+    // upward the required order is code-mode tag, main-task status, then plan;
+    // compact/attachment/steer docks occupy the remaining upper slots.
     let aux = chunks[3];
+    let plan_y = aux.y;
+    let compact_y = plan_y.saturating_add(plan_height);
+    let attach_y = compact_y.saturating_add(compact_height);
+    let dock_y = attach_y.saturating_add(attachment_height);
+    let task_y = dock_y.saturating_add(pending_height);
+    let code_mode_y = task_y.saturating_add(main_task_height);
     let plan_rect = Rect {
         x: aux.x,
-        y: aux.y,
+        y: plan_y,
         width: aux.width,
         height: plan_height,
     };
     let compact_rect = Rect {
         x: aux.x,
-        y: aux.y.saturating_add(plan_height),
+        y: compact_y,
         width: aux.width,
         height: compact_height,
     };
     let attach_rect = Rect {
         x: aux.x,
-        y: aux
-            .y
-            .saturating_add(plan_height)
-            .saturating_add(compact_height),
+        y: attach_y,
         width: aux.width,
         height: attachment_height,
     };
     let dock_rect = Rect {
         x: aux.x,
-        y: aux
-            .y
-            .saturating_add(plan_height)
-            .saturating_add(compact_height)
-            .saturating_add(attachment_height),
+        y: dock_y,
         width: aux.width,
         height: pending_height,
+    };
+    let task_rect = Rect {
+        x: aux.x,
+        y: task_y,
+        width: aux.width,
+        height: main_task_height,
+    };
+    let code_mode_rect = Rect {
+        x: aux.x,
+        y: code_mode_y,
+        width: aux.width,
+        height: code_mode_height,
     };
     if show_plan {
         draw_plan(frame, app, plan_rect);
     }
     draw_compact(frame, app, compact_rect);
-    draw_presentation_badge(frame, app, aux);
     draw_attachment_tray(frame, app, attach_rect);
     draw_pending_dock(frame, app, dock_rect);
+    draw_main_task_status(frame, app, task_rect);
+    draw_presentation_badge(frame, app, code_mode_rect);
     draw_composer(frame, app, chunks[4]);
     draw_model_status(frame, app, chunks[7]);
     draw_usage_status(frame, app, chunks[9]);
@@ -227,6 +246,9 @@ fn draw_main(frame: &mut Frame, app: &mut App, area: Rect) {
     }
     if app.allow_all_confirm.is_some() {
         draw_allow_all_confirm(frame, app);
+    }
+    if let Some((x, y)) = app.menu_form_cursor {
+        frame.set_cursor_position((x, y));
     }
 }
 
@@ -245,7 +267,7 @@ fn dim_separator() -> Span<'static> {
 }
 
 fn draw_agent_panel(frame: &mut Frame, app: &App, area: Rect) {
-    if !app.has_panel_items() || area.height == 0 {
+    if app.agents.is_empty() || area.height == 0 {
         return;
     }
     if area.height < 7 {
@@ -259,47 +281,37 @@ fn draw_agent_panel(frame: &mut Frame, app: &App, area: Rect) {
         .iter()
         .filter(|agent| agent_is_running(agent))
         .count();
+    let idle = total.saturating_sub(working);
     let block = Block::bordered()
-        .title(format!(
-            " agents · {working} working · {} idle ",
-            total.saturating_sub(working)
-        ))
+        .title(format!(" agents · {working} working · {idle} idle "))
         .border_style(Style::default().cyan());
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    let width = usize::from(inner.width.max(1));
 
-    let vertical = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).split(inner);
-    let columns = Layout::horizontal([
-        Constraint::Percentage(38),
-        Constraint::Length(1),
-        Constraint::Min(28),
-    ])
-    .split(vertical[1]);
-
-    let tabs = ["subagents", "agents"];
-    let mut tab_spans = Vec::new();
-    for (index, tab) in tabs.into_iter().enumerate() {
-        if index > 0 {
-            tab_spans.push(Span::styled("   ", Style::default()));
-        }
-        let count = if tab == "subagents" {
-            app.agents
-                .iter()
-                .filter(|agent| App::agent_tab(agent) == tab)
-                .count()
-        } else {
-            app.agents
-                .iter()
-                .filter(|agent| App::agent_tab(agent) == tab)
-                .count()
-        };
+    let mut lines = Vec::new();
+    let tab_summary = |tab: &str| {
+        let open = app
+            .agents
+            .iter()
+            .filter(|agent| App::agent_tab(agent) == tab)
+            .count();
         let active = app
             .agents
             .iter()
             .filter(|agent| App::agent_tab(agent) == tab && agent_is_running(agent))
             .count();
-        let selected = app.agent_panel_tab == tab;
-        let style = if selected {
+        (open, active)
+    };
+
+    let mut tab_spans = Vec::new();
+    for (index, tab) in ["subagents", "agents"].into_iter().enumerate() {
+        if index > 0 {
+            tab_spans.push(Span::styled("   ", Style::default()));
+        }
+        let (open, active) = tab_summary(tab);
+        let selected_tab = app.agent_panel_tab == tab;
+        let style = if selected_tab {
             Style::default()
                 .bg(Color::Rgb(168, 85, 247))
                 .fg(Color::White)
@@ -307,37 +319,54 @@ fn draw_agent_panel(frame: &mut Frame, app: &App, area: Rect) {
         } else {
             Style::default().dark_gray()
         };
-        tab_spans.push(Span::styled(format!(" {tab} {count} · {active} "), style));
+        tab_spans.push(Span::styled(
+            format!(" {tab} {open} · {active} working "),
+            style,
+        ));
     }
-    frame.render_widget(Paragraph::new(Line::from(tab_spans)), vertical[0]);
+    lines.push(Line::from(tab_spans));
+
+    let viewing_id = app.agent_history.as_ref().map(|view| view.id.clone());
+    let picker_active = app.agent_picker_open;
+    let selected_row = app.agent_picker_index;
+    let show_main = picker_active || viewing_id.is_some();
+    if show_main {
+        let selected = picker_active && selected_row == 0;
+        let viewing = viewing_id.is_none();
+        let text = format!(
+            "{} main{}",
+            if selected { "❯" } else { " " },
+            if viewing { "  (viewing)" } else { "" }
+        );
+        lines.push(if selected {
+            selected_panel_line(&text, width, Color::Blue)
+        } else {
+            Line::from(Span::styled(text, Style::default().dark_gray()))
+        });
+    }
 
     let agents = app.panel_agents();
-    let selected_row = app.agent_picker_index;
-    let selected_index = selected_row.saturating_sub(1);
-    let selected_agent = if selected_row == 0 {
+    let selected_agent = if picker_active && selected_row > 0 {
+        selected_row.checked_sub(1)
+    } else {
         None
-    } else {
-        agents.get(selected_index).copied()
     };
-    let selected_id = app.selected_panel_agent_id();
-    let tasks = app.detail_rows(&selected_id);
-
-    // Left master column: Main plus the agents in the active tab.
-    let mut left_lines = Vec::new();
-    let main_selected = selected_row == 0;
-    let main_text = format!("{} main", if main_selected { "❯" } else { " " });
-    left_lines.push(if main_selected {
-        selected_panel_line(&main_text, columns[0].width as usize, Color::Blue)
-    } else {
-        Line::from(Span::styled(main_text, Style::default().dark_gray()))
-    });
-
-    let left_height = columns[0].height as usize;
-    let window = left_height.saturating_sub(1).max(1);
+    let main_rows = usize::from(show_main);
+    let task_rows = usize::from(selected_agent.is_some());
+    let row_budget = usize::from(inner.height)
+        .saturating_sub(2 + main_rows + task_rows)
+        .max(1);
+    let window = AGENT_PANEL_WINDOW.min(row_budget);
     let offset = app
         .agent_panel_offset
         .min(agents.len().saturating_sub(window));
-    for (visual_index, agent) in agents.iter().enumerate().skip(offset).take(window) {
+
+    for visual_index in 0..window {
+        let Some(agent) = agents.get(offset + visual_index).copied() else {
+            break;
+        };
+        let panel_row = offset + visual_index + 1;
+        let selected = picker_active && selected_row == panel_row;
         let reference = App::agent_reference(agent);
         let id = App::agent_id(agent);
         let name = reference
@@ -345,151 +374,154 @@ fn draw_agent_panel(frame: &mut Frame, app: &App, area: Rect) {
             .and_then(Value::as_str)
             .unwrap_or("agent");
         let depth = reference.get("depth").and_then(Value::as_u64).unwrap_or(1) as usize;
-        let background = reference.get("background").and_then(Value::as_bool) == Some(true);
-        let (status, color, _activity) = agent_panel_status(agent);
-        let kind = if App::agent_tab(agent) == "agents" {
-            "agent"
+        let running = agent
+            .pointer("/progress/running")
+            .and_then(Value::as_bool)
+            .unwrap_or_else(|| agent.get("state").and_then(Value::as_str) == Some("running"));
+        let failed = agent.pointer("/progress/outcome").and_then(Value::as_str) == Some("failed");
+        let interrupted =
+            agent.pointer("/progress/outcome").and_then(Value::as_str) == Some("interrupted");
+        let approvals = agent
+            .pointer("/progress/pendingApprovals")
+            .and_then(Value::as_u64)
+            .or_else(|| {
+                agent
+                    .get("pendingApprovals")
+                    .and_then(Value::as_array)
+                    .map(|items| items.len() as u64)
+            })
+            .unwrap_or(0);
+        let tool = agent
+            .pointer("/progress/activeTool/name")
+            .and_then(Value::as_str);
+        let tool_args = agent.pointer("/progress/activeTool/args");
+        let last_text = agent
+            .pointer("/progress/lastText")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+
+        let dot_color = if approvals > 0 {
+            Color::Yellow
+        } else if running {
+            Color::Rgb(34, 211, 238)
+        } else if failed {
+            Color::Red
         } else {
-            "sub"
+            Color::DarkGray
         };
-        let selected = selected_row == visual_index + 1;
         let indent = "  ".repeat(depth.saturating_sub(1));
-        let label = format!(
-            "{marker} {indent}{name} [{kind}]{bg} {status}",
-            marker = if selected { "❯" } else { " " },
-            name = truncate_to_width(name, 18),
-            bg = if background { " [bg]" } else { "" }
-        );
-        let _ = id;
-        if selected {
-            left_lines.push(selected_panel_line(
-                &label,
-                columns[0].width as usize,
-                Color::Blue,
-            ));
+        let is_agent_kind = App::agent_tab(agent) == "agents";
+        let badge = if is_agent_kind {
+            " [agent]"
         } else {
-            left_lines.push(Line::from(Span::styled(label, Style::default().fg(color))));
+            " [subagent]"
+        };
+        let background = reference.get("background").and_then(Value::as_bool) == Some(true);
+        let bg_tag = if background { " [bg]" } else { "" };
+        let viewing = if viewing_id.as_deref() == Some(id) {
+            "  (viewing)"
+        } else {
+            ""
+        };
+        let status = if approvals > 0 {
+            "waiting for approval".to_string()
+        } else if running {
+            "working".to_string()
+        } else if failed {
+            "failed".to_string()
+        } else if interrupted {
+            "interrupted".to_string()
+        } else {
+            "idle".to_string()
+        };
+        let activity = if let Some(tool) = tool {
+            let args = tool_args
+                .map(|args| crate::model::preview(args, 70))
+                .unwrap_or_default();
+            format!("⏺ {tool} {args}")
+        } else if !last_text.is_empty() {
+            format!(
+                "“{}”",
+                crate::model::preview(&Value::String(last_text.to_string()), 80)
+            )
+        } else {
+            String::new()
+        };
+        let detail = if activity.is_empty() {
+            status
+        } else {
+            format!("{status} · {activity}")
+        };
+        let name = truncate_to_width(name, 28);
+        let prefix = format!("  {indent}● {name}{badge}{bg_tag}{viewing}  ");
+        let detail_width = width.saturating_sub(UnicodeWidthStr::width(prefix.as_str()));
+        let detail = truncate_to_width(&detail, detail_width.max(8));
+
+        if selected {
+            let text = format!("❯ {indent}● {name}{badge}{bg_tag}{viewing}  {detail}");
+            lines.push(selected_panel_line(&text, width, Color::Blue));
+            if let Some(task) = agent.pointer("/progress/task").and_then(Value::as_str) {
+                let task = if task.trim().is_empty() { "…" } else { task };
+                lines.push(Line::from(Span::styled(
+                    truncate_to_width(&format!("    task: {task}"), width),
+                    Style::default().dark_gray().italic(),
+                )));
+            }
+        } else {
+            let mut spans = vec![
+                Span::styled("  ", Style::default()),
+                Span::styled(indent, Style::default().dark_gray()),
+                Span::styled("● ", Style::default().fg(dot_color)),
+                Span::styled(name, Style::default().bold().magenta()),
+                Span::styled(
+                    badge,
+                    if is_agent_kind {
+                        Style::default().yellow()
+                    } else {
+                        Style::default().dark_gray()
+                    },
+                ),
+            ];
+            if background {
+                spans.push(Span::styled(
+                    " [bg]",
+                    Style::default().fg(Color::Rgb(34, 211, 238)).bold(),
+                ));
+            }
+            if !viewing.is_empty() {
+                spans.push(Span::styled(viewing, Style::default().green()));
+            }
+            spans.push(Span::styled(
+                format!("  {detail}"),
+                Style::default().dark_gray(),
+            ));
+            lines.push(Line::from(spans));
         }
     }
-    if agents.is_empty() {
-        left_lines.push(Line::from(Span::styled(
-            "  No agents in this tab.",
-            Style::default().dark_gray(),
-        )));
-    }
-    frame.render_widget(Paragraph::new(left_lines), columns[0]);
-    frame.render_widget(
-        Paragraph::new("│").style(Style::default().fg(Color::DarkGray)),
-        columns[1],
-    );
 
-    // Right detail column: current activity followed by this agent's tasks.
-    let mut right_lines = Vec::new();
-    let (title, status_label, status_color, activity) = match selected_agent {
-        Some(agent) => {
-            let reference = App::agent_reference(agent);
-            let name = reference
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or("agent");
-            let (status, color, activity) = agent_panel_status(agent);
-            (name.to_string(), status.to_string(), color, activity)
-        }
-        None => (
-            "main".to_string(),
-            if app.running { "working" } else { "idle" }.to_string(),
-            Color::Cyan,
-            if app.running {
-                "working".to_string()
-            } else {
-                "idle".to_string()
-            },
-        ),
-    };
-    right_lines.push(Line::from(vec![
-        Span::styled(
-            truncate_to_width(&title, 28),
-            Style::default().bold().fg(Color::White),
-        ),
-        Span::styled(
-            format!("  {status_label}"),
-            Style::default().fg(status_color),
-        ),
-    ]));
-    if !activity.is_empty() {
-        right_lines.push(Line::from(Span::styled(
-            truncate_to_width(&activity, columns[2].width as usize),
-            Style::default().dark_gray(),
-        )));
-    }
-    right_lines.push(Line::from(""));
-    right_lines.push(Line::from(Span::styled(
-        truncate_to_width(
-            "Task tree: press o to open the right-side task panel.",
-            columns[2].width as usize,
-        ),
-        Style::default().dark_gray(),
-    )));
-    right_lines.push(Line::from(Span::styled(
-        truncate_to_width(
-            &format!("{} task record(s) for this agent", tasks.len()),
-            columns[2].width as usize,
-        ),
-        Style::default().dark_gray(),
-    )));
-
-    let hint = "↓ choose agent · o open task tree · Enter transcript · ←/→ tabs";
-    right_lines.push(Line::from(Span::styled(
-        truncate_to_width(hint, columns[2].width as usize),
-        Style::default().dark_gray(),
-    )));
-    frame.render_widget(Paragraph::new(right_lines), columns[2]);
-}
-
-fn agent_panel_status(agent: &Value) -> (&'static str, Color, String) {
-    let running = agent_is_running(agent);
-    let failed = agent.pointer("/progress/outcome").and_then(Value::as_str) == Some("failed");
-    let interrupted =
-        agent.pointer("/progress/outcome").and_then(Value::as_str) == Some("interrupted");
-    let approvals = agent
-        .pointer("/progress/pendingApprovals")
-        .and_then(Value::as_u64)
-        .or_else(|| {
-            agent
-                .get("pendingApprovals")
-                .and_then(Value::as_array)
-                .map(|items| items.len() as u64)
-        })
-        .unwrap_or(0);
-    let tool = agent
-        .pointer("/progress/activeTool/name")
-        .and_then(Value::as_str);
-    let tool_args = agent.pointer("/progress/activeTool/args");
-    let last_text = agent.pointer("/progress/lastText").and_then(Value::as_str);
-    let activity = if let Some(tool) = tool {
-        let args = tool_args
-            .map(|args| crate::model::preview(args, 70))
-            .unwrap_or_default();
-        format!("⏺ {tool} {args}")
-    } else if let Some(text) = last_text {
-        format!(
-            "“{}”",
-            crate::model::preview(&Value::String(text.to_string()), 80)
-        )
+    let visible_end = (offset + window).min(agents.len());
+    let position = if agents.len() > window {
+        format!(" · {}-{}/{}", offset + 1, visible_end, agents.len())
     } else {
         String::new()
     };
-    if approvals > 0 {
-        ("approval", Color::Yellow, activity)
-    } else if running {
-        ("working", Color::Rgb(34, 211, 238), activity)
-    } else if failed {
-        ("failed", Color::Red, activity)
-    } else if interrupted {
-        ("interrupted", Color::DarkGray, activity)
+    let task_hint = if app.has_running_tasks() {
+        " · o task tree"
     } else {
-        ("idle", Color::DarkGray, activity)
-    }
+        ""
+    };
+    let hint = if picker_active {
+        format!("↑/↓ choose · ←/→ tab · Enter switch view · Esc{position}{task_hint}")
+    } else if viewing_id.is_some() {
+        format!("↓ empty line to choose main / another agent · Esc back{task_hint}")
+    } else {
+        format!("↓ choose agent{task_hint}")
+    };
+    lines.push(Line::from(Span::styled(
+        truncate_to_width(&hint, width),
+        Style::default().dark_gray(),
+    )));
+    frame.render_widget(Paragraph::new(lines), inner);
 }
 
 fn draw_task_view(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -848,8 +880,8 @@ pub fn compact_bar(percent: u8, width: usize) -> String {
     let width = width.max(4);
     let filled = (width * usize::from(percent)).div_ceil(100).min(width);
     let mut bar = String::with_capacity(width);
-    bar.extend(std::iter::repeat('█').take(filled));
-    bar.extend(std::iter::repeat('░').take(width - filled));
+    bar.extend(std::iter::repeat_n('█', filled));
+    bar.extend(std::iter::repeat_n('░', width - filled));
     bar
 }
 
@@ -936,6 +968,35 @@ fn render_plan_lines(steps: &[PlanStep], tick: usize, width: usize) -> Vec<Line<
             }
         })
         .collect()
+}
+
+fn draw_main_task_status(frame: &mut Frame, app: &App, area: Rect) {
+    if area.height == 0 {
+        return;
+    }
+    let tasks = app.main_running_tasks();
+    if tasks.is_empty() {
+        return;
+    }
+
+    let labels = tasks
+        .iter()
+        .map(|task| {
+            let title = task.title();
+            if title.trim().is_empty() {
+                task.id().to_string()
+            } else {
+                title.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let text = format!("◆ main tasks · {} running · {}", tasks.len(), labels);
+    let line = Line::from(Span::styled(
+        truncate_to_width(&text, usize::from(area.width)),
+        Style::default().fg(Color::Rgb(168, 85, 247)).bold(),
+    ));
+    frame.render_widget(Paragraph::new(line), area);
 }
 
 fn draw_presentation_badge(frame: &mut Frame, app: &App, area: Rect) {
@@ -1181,7 +1242,7 @@ fn menu_item_label_style(item: &Value, active: bool) -> Style {
     style
 }
 
-fn draw_command_menu(frame: &mut Frame, app: &App, area: Rect) {
+fn draw_command_menu(frame: &mut Frame, app: &mut App, area: Rect) {
     if app.command_menu.is_none() || area.height == 0 {
         return;
     }
@@ -1329,10 +1390,72 @@ fn draw_command_menu(frame: &mut Frame, app: &App, area: Rect) {
             }
         }
     }
-    lines.push(Line::from(Span::styled(
-        "↑↓ move · ←→ tabs · Enter select · type filter · r reload · Esc close",
-        Style::default().dark_gray(),
-    )));
+    let form = app.menu_form.clone();
+    if let Some(form) = form {
+        let field_style = |active: bool| {
+            if active {
+                Style::default()
+                    .fg(Color::White)
+                    .bg(Color::Rgb(168, 85, 247))
+                    .bold()
+            } else {
+                Style::default().fg(Color::White)
+            }
+        };
+        let context_prefix = "Context window (200k/1M): ";
+        let ratio_prefix = "Compaction ratio (0..1): ";
+        let context_active = form.active == 0;
+        let ratio_active = form.active == 1;
+        lines.push(Line::from(vec![
+            Span::styled(
+                if context_active { "❯ " } else { "  " },
+                Style::default().fg(Color::Cyan).bold(),
+            ),
+            Span::styled(context_prefix, Style::default().fg(Color::Cyan).bold()),
+            Span::styled(form.context_window.clone(), field_style(context_active)),
+        ]));
+        lines.push(Line::from(vec![
+            Span::styled(
+                if ratio_active { "❯ " } else { "  " },
+                Style::default().fg(Color::Cyan).bold(),
+            ),
+            Span::styled(ratio_prefix, Style::default().fg(Color::Cyan).bold()),
+            Span::styled(form.ratio.clone(), field_style(ratio_active)),
+        ]));
+        let error = form.error.clone();
+        if let Some(error) = error {
+            lines.push(Line::from(Span::styled(
+                error,
+                Style::default().fg(Color::Red),
+            )));
+        }
+        let active_value = if context_active {
+            &form.context_window
+        } else {
+            &form.ratio
+        };
+        let prefix = if context_active {
+            context_prefix
+        } else {
+            ratio_prefix
+        };
+        let rows_after_active = if form.error.is_some() { 2 } else { 1 };
+        let cursor_x = inner.x
+            + u16::try_from(
+                UnicodeWidthStr::width(prefix) + UnicodeWidthStr::width(active_value.as_str()),
+            )
+            .unwrap_or(0);
+        let cursor_y = inner
+            .y
+            .saturating_add(inner.height.saturating_sub(rows_after_active));
+        app.menu_form_cursor = Some((cursor_x, cursor_y));
+    } else {
+        lines.push(Line::from(Span::styled(
+            "↑↓ move · ←→ tabs · Enter select · type filter · r reload · Esc close",
+            Style::default().dark_gray(),
+        )));
+        app.menu_form_cursor = None;
+    }
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
@@ -1558,6 +1681,15 @@ struct RenderedRows {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn notification_body_collapsible(text: &str) -> bool {
+    text.split_once('\n')
+        .map(|(_, body)| {
+            let body = body.trim();
+            body.chars().count() > 180 || body.lines().count() > 3
+        })
+        .unwrap_or(false)
+}
+
 fn render_transcript_rows(
     rows: &[Row],
     width: usize,
@@ -1580,6 +1712,8 @@ fn render_transcript_rows(
         let expanded = block_id
             .as_ref()
             .is_some_and(|id| expanded_blocks.contains(id));
+        let notification_collapsible =
+            row.kind == RowKind::Notification && notification_body_collapsible(&row.text);
 
         match row.kind {
             RowKind::Markdown => {
@@ -1685,6 +1819,38 @@ fn render_transcript_rows(
                 content.extend(lines);
                 meta.extend(vec![hard_meta; tool_count]);
             }
+            RowKind::Notification => {
+                let mut parts = row.text.splitn(2, '\n');
+                let header = parts.next().unwrap_or("");
+                let body = parts.next().unwrap_or("").trim();
+                let is_expanded = notification_collapsible && expanded;
+                let marker = if !notification_collapsible {
+                    "  "
+                } else if is_expanded {
+                    "[-]"
+                } else {
+                    "[+]"
+                };
+                content.push(Line::from(vec![
+                    Span::styled(format!("{marker} "), Style::default().fg(Color::DarkGray)),
+                    Span::styled(
+                        header.to_string(),
+                        Style::default().fg(Color::Rgb(168, 85, 247)).bold(),
+                    ),
+                ]));
+                meta.push(hard_meta);
+
+                if !body.is_empty() && (!notification_collapsible || is_expanded) {
+                    let body_width = width.saturating_sub(2).max(1);
+                    for (line, join) in wrap_text_tracked(body, body_width) {
+                        content.push(Line::from(Span::styled(
+                            format!("  {line}"),
+                            Style::default().fg(RESULT_TEXT_COLOR),
+                        )));
+                        meta.push(crate::markdown::TranscriptLineMeta { join, code: false });
+                    }
+                }
+            }
             RowKind::Plain if row.tone == Tone::User => {
                 let user_style = Style::default()
                     .fg(USER_MESSAGE_FG)
@@ -1706,7 +1872,9 @@ fn render_transcript_rows(
         }
 
         if let Some(id) = block_id {
-            if row.kind != RowKind::Tool {
+            if row.kind != RowKind::Tool
+                && !(row.kind == RowKind::Notification && !notification_collapsible)
+            {
                 block_spans.push((id, start, offset + content.len()));
             }
         }
@@ -3742,6 +3910,7 @@ mod tests {
         assert!(buffer_text.contains("AGENT INLINE VIEW MARKER 42"));
         assert!(buffer_text.contains("[+] params"));
         assert!(buffer_text.contains("[+] ok"));
+        assert!(!buffer_text.contains("task record(s)"));
 
         app.open_agent_picker();
         assert_eq!(app.agent_picker_index, 0);
@@ -3817,7 +3986,7 @@ mod tests {
     }
 
     #[test]
-    fn task_detail_renders_in_selected_agent_column() {
+    fn task_view_renders_grouped_tasks() {
         use ratatui::{backend::TestBackend, Terminal};
         use serde_json::json;
 
@@ -4109,6 +4278,103 @@ mod tests {
         assert!(
             compact.contains("fixthebadgelayout"),
             "active plan step must still render; compact buffer: {compact}"
+        );
+    }
+
+    #[test]
+    fn main_task_status_sits_between_plan_and_code_mode_badge() {
+        use ratatui::{backend::TestBackend, style::Color, Terminal};
+        use serde_json::json;
+
+        use crate::model::{
+            App, BackgroundTask, BackgroundTaskStatus, PlanStatus, PlanStep, ProcessTask,
+        };
+
+        let (writer, _peer) = crate::transport::test_pair().expect("unix socket pair");
+        let mut app = App::new("/tmp".to_string(), writer, json!({}));
+        app.session_id = "root".to_string();
+        app.presentation = Some("code".to_string());
+        app.plan_steps = vec![PlanStep {
+            text: "keep the order stable".to_string(),
+            status: PlanStatus::InProgress,
+        }];
+        app.process_tasks.push(ProcessTask {
+            id: "shell:bg1".to_string(),
+            command: "sleep 30".to_string(),
+            status: "running".to_string(),
+            exit_code: None,
+            started_at: 1,
+            finished_at: None,
+            pid: None,
+            log_path: None,
+            orphaned: false,
+        });
+        app.background_tasks.push(BackgroundTask {
+            id: "bg-main".to_string(),
+            name: "scout".to_string(),
+            parent_session_id: "root".to_string(),
+            child_session_id: "child-main".to_string(),
+            status: BackgroundTaskStatus::Running,
+            started_at: 2,
+            finished_at: None,
+            has_result: false,
+        });
+
+        let mut terminal = Terminal::new(TestBackend::new(140, 44)).expect("terminal");
+        terminal
+            .draw(|frame| super::draw(frame, &mut app))
+            .expect("draw plan, tasks and code mode");
+
+        let buffer = terminal.backend().buffer();
+        let width = terminal.size().unwrap().width;
+        let height = terminal.size().unwrap().height;
+        let row_text = |y: u16| -> String {
+            (0..width)
+                .map(|x| buffer[ratatui::layout::Position { x, y }].symbol())
+                .collect()
+        };
+        let find_row = |needle: &str| -> u16 {
+            for y in 0..height {
+                if row_text(y).contains(needle) {
+                    return y;
+                }
+            }
+            panic!("missing row containing {needle:?}");
+        };
+
+        let plan_y = find_row("plan");
+        let task_y = find_row("main tasks");
+        let code_y = find_row("code mode");
+        assert!(plan_y < task_y, "plan should be above task status");
+        assert!(task_y < code_y, "task status should be above code mode");
+
+        let composer_y = (0..height)
+            .find(|y| {
+                (0..width).any(|x| {
+                    buffer[ratatui::layout::Position { x, y: *y }].bg == super::COMPOSER_BG
+                })
+            })
+            .expect("composer background");
+        assert_eq!(code_y + 1, composer_y, "code mode must touch composer");
+
+        let task_x = row_text(task_y).find("◆").expect("task marker rendered");
+        assert_eq!(
+            buffer[ratatui::layout::Position {
+                x: u16::try_from(task_x).unwrap(),
+                y: task_y
+            }]
+            .fg,
+            Color::Rgb(168, 85, 247)
+        );
+        let mut rendered = String::new();
+        for y in 0..height {
+            rendered.push_str(&row_text(y));
+        }
+        assert!(rendered.contains("sleep 30"));
+        assert!(rendered.contains("scout"));
+        assert!(
+            !rendered.contains("agents ·"),
+            "main tasks must not open the agent panel"
         );
     }
 
@@ -4839,6 +5105,72 @@ mod steer_dock_tests {
         assert!(joined.contains("queue me"));
         assert!(joined.contains("turn abc123"));
     }
+
+    #[test]
+    fn delivered_task_notification_collapses_long_body() {
+        let (writer, _peer) = crate::transport::test_pair().expect("socket pair");
+        let mut app = App::new("/tmp".to_string(), writer, json!({}));
+        let body = (1..=5)
+            .map(|index| format!("line-{index}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        app.rows.push(Row {
+            text: format!("◆ background task · completed · worker · t42 · delivered\n{body}"),
+            tone: Tone::Notification,
+            kind: RowKind::Notification,
+            block_id: Some("notification-test".to_string()),
+            duration_ms: None,
+        });
+
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).expect("terminal");
+        terminal.draw(|frame| draw(frame, &mut app)).expect("draw");
+        let width = terminal.size().unwrap().width;
+        let height = terminal.size().unwrap().height;
+        let row_text = |y: u16| -> String {
+            (0..width)
+                .map(|x| terminal.backend().buffer()[ratatui::layout::Position { x, y }].symbol())
+                .collect()
+        };
+
+        let collapsed: String = (0..height).map(row_text).collect::<Vec<_>>().join("\n");
+        assert!(collapsed.contains("[+]"));
+        assert!(collapsed.contains("background task · completed"));
+        assert!(!collapsed.contains("line-1"));
+
+        let header_y = (0..height)
+            .find(|y| row_text(*y).contains("background task · completed"))
+            .expect("header row");
+        let header_x = row_text(header_y).find("◆").expect("header marker") as u16;
+        assert_eq!(
+            terminal.backend().buffer()[ratatui::layout::Position {
+                x: header_x,
+                y: header_y
+            }]
+            .fg,
+            ratatui::style::Color::Rgb(168, 85, 247)
+        );
+
+        app.expanded_blocks.insert("notification-test".to_string());
+        terminal
+            .draw(|frame| draw(frame, &mut app))
+            .expect("draw expanded");
+        let row_text = |y: u16| -> String {
+            (0..width)
+                .map(|x| terminal.backend().buffer()[ratatui::layout::Position { x, y }].symbol())
+                .collect()
+        };
+        let expanded: String = (0..height).map(row_text).collect::<Vec<_>>().join("\n");
+        assert!(expanded.contains("[-]"));
+        assert!(expanded.contains("line-1"));
+
+        let body_y = (0..height)
+            .find(|y| row_text(*y).contains("line-1"))
+            .expect("body row");
+        assert_eq!(
+            terminal.backend().buffer()[ratatui::layout::Position { x: 2, y: body_y }].fg,
+            super::RESULT_TEXT_COLOR
+        );
+    }
 }
 
 #[cfg(test)]
@@ -5065,7 +5397,7 @@ mod command_menu_tests {
 
         let mut terminal = Terminal::new(TestBackend::new(60, 6)).expect("terminal");
         terminal
-            .draw(|frame| draw_command_menu(frame, &app, Rect::new(0, 0, 60, 6)))
+            .draw(|frame| draw_command_menu(frame, &mut app, Rect::new(0, 0, 60, 6)))
             .expect("draw short command menu");
 
         let buffer_text: String = terminal

@@ -51,6 +51,8 @@ export interface TurnControllerEnv {
   scriptHintEvery?: number;
   /** Per-session model-request cap forwarded to the loop handle; undefined keeps the loop default. */
   maxSteps?: number | null;
+  /** Session override for the auto-compaction trigger ratio. */
+  compactionTriggerRatio?: () => number | undefined;
   /** Plugin event registry for compaction salvage writes. */
   pluginEvents?: PluginEventRegistry;
   /** Ephemeral compaction progress forwarded to clients. */
@@ -240,7 +242,7 @@ export class TurnController {
   }
 
   private modelEnv(): ModelCallEnv {
-    const { scope, cwd, maxContextTokens, turnId, log, onDelta, onReasoning, sessionPolicy, reasoningEffort, workflowMode, collaborativeAgents, presentation, pluginSettings, pluginEvents, onCompactProgress, steerEnvelope, outputSchema } = this.env;
+    const { scope, cwd, maxContextTokens, turnId, log, onDelta, onReasoning, sessionPolicy, reasoningEffort, workflowMode, collaborativeAgents, presentation, pluginSettings, pluginEvents, onCompactProgress, steerEnvelope, outputSchema, compactionTriggerRatio } = this.env;
     return {
       scope, cwd, maxContextTokens, turnId, log, onDelta, onReasoning,
       events: () => log.events, append: (draft) => this.append(draft),
@@ -249,6 +251,7 @@ export class TurnController {
       salvageState: this.salvageState,
       ...(steerEnvelope === undefined ? {} : { steerEnvelope }),
       ...(outputSchema === undefined ? {} : { outputSchema }),
+      ...(compactionTriggerRatio === undefined ? {} : { compactionTriggerRatio }),
       ...(sessionPolicy === undefined ? {} : { sessionPolicy }),
       ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
       ...(workflowMode === undefined ? {} : { workflowMode }),

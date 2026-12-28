@@ -202,7 +202,9 @@ export const initialPresentation = (
 ): 'native' | 'code' | 'auto' => latestPresentation(events) ?? seeded ?? 'native';
 
 /** The model, provider and optional effort the session last switched to, from its log; null when it never changed. */
-export const latestModel = (events: readonly SessionEvent[]): { model: string; provider?: string; effort?: string | null } | null => {
+export const latestModel = (
+  events: readonly SessionEvent[],
+): { model: string; provider?: string; effort?: string | null; contextWindow?: number } | null => {
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index];
     if (event?.type === 'model/changed') {
@@ -210,6 +212,7 @@ export const latestModel = (events: readonly SessionEvent[]): { model: string; p
         model: event.model,
         ...(event.provider === undefined ? {} : { provider: event.provider }),
         ...(event.effort === undefined ? {} : { effort: event.effort }),
+        ...(event.contextWindow === undefined ? {} : { contextWindow: event.contextWindow }),
       };
     }
   }

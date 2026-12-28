@@ -23,7 +23,7 @@ import { attachSessionMcpServers, createSessionMcpHook } from './session-mcp.ts'
 import { createSessionCatalogResolver } from './session-catalog.ts';
 import { resolveCliVersion } from './version.ts';
 import { createModelDiscovery, createSessionModelResolver } from './session-models.ts';
-import { selectedModelTarget, writeSelectedModel } from './settings-write.ts';
+import { selectedModelTarget, writeSelectedTriggerRatio, writeSelectedModel } from './settings-write.ts';
 import { createSetupController, type SetupInitialState } from './setup.ts';
 import { setupProfile } from './setup-profile.ts';
 
@@ -95,18 +95,25 @@ let backgroundTaskMaxPerSession: number | undefined;
 let loadedSettings: { path: string; hash: string; restartHash: string | null } | null = null;
 /** Writes a session's model back as `selected_model`; unset with --profile, which has no settings file. */
 let onModelChange:
-  | ((choice: ModelChoice, effort: string | null | undefined) => Promise<void>)
+  | ((choice: ModelChoice, effort: string | null | undefined, contextWindow: number) => Promise<void>)
   | undefined;
+let selectedTriggerRatio: number | undefined;
 
 /** Remember the model a session switched to, so the next daemon start runs it. */
 const rememberModel = (file: string, settings: Settings) =>
-  async (choice: ModelChoice, effort: string | null | undefined): Promise<void> => {
+  async (
+    choice: ModelChoice,
+    effort: string | null | undefined,
+    contextWindow: number,
+  ): Promise<void> => {
     const target = selectedModelTarget(choice, (settings.providers ?? []).map((provider) => provider.name));
     try {
       // A concrete effort pins [selected_model].reasoning_effort; null (reset to default)
       // and undefined (switch to a model with no effort choice) both clear it, matching the
       // session's reset override so a restart cannot re-pin the old model's level.
-      await writeSelectedModel(file, target, effort);
+      // Only persist a context override when it differs from the model directory value.
+      const contextWindowOverride = contextWindow === choice.contextWindow ? undefined : contextWindow;
+      await writeSelectedModel(file, target, effort, contextWindowOverride, selectedTriggerRatio);
       // The daemon's own write is not a change it should be restarted for.
       loadedSettings = {
         path: file,
@@ -117,6 +124,20 @@ const rememberModel = (file: string, settings: Settings) =>
       console.error(`unagent-daemon: could not save model/effort selection: ${error instanceof Error ? error.message : String(error)}`);
     }
   };
+
+const rememberCompactionRatio = (file: string) => async (ratio: number): Promise<void> => {
+  try {
+    await writeSelectedTriggerRatio(file, ratio);
+    selectedTriggerRatio = ratio;
+    loadedSettings = {
+      path: file,
+      hash: hashText(await readFile(file, 'utf8')),
+      restartHash: await restartRequiredSettingsHash(file),
+    };
+  } catch (error) {
+    console.error(`unagent-daemon: could not save compaction ratio: ${error instanceof Error ? error.message : String(error)}`);
+  }
+};
 
 /** Reloads settings for a newly created session without changing already-running sessions. */
 const resolveSessionConfig = async (): Promise<Partial<SessionConfig>> => {
@@ -153,6 +174,7 @@ const buildDefaultPlugins = async (): Promise<DefaultPluginsPreparation> => {
     restartHash: await restartRequiredSettingsHash(file),
   };
   const settings = applyEnvOverrides(loaded.settings, process.env);
+  selectedTriggerRatio = settings.selectedTriggerRatio;
   const chosen = selectedModel(settings);
   startupSessionConfig = {
     maxContextTokens: chosen.contextWindow,
@@ -234,7 +256,9 @@ const kernelOptions = setupMode
       ...(selected === undefined ? {} : { selectedModel: selected }),
       ...(initialEffort === undefined ? {} : { initialEffort }),
       ...(backgroundTaskMaxPerSession === undefined ? {} : { backgroundTaskMaxPerSession }),
-      onModelChange: (choice: ModelChoice, effort: string | null | undefined) => void onModelChange?.(choice, effort),
+      onModelChange: (choice: ModelChoice, effort: string | null | undefined, contextWindow: number) =>
+        void onModelChange?.(choice, effort, contextWindow),
+      onCompactionRatioChange: (ratio: number) => void rememberCompactionRatio(settingsFile)(ratio),
     };
 const kernel = await createKernel(kernelOptions).catch(async (error: unknown) => {
   // Structurally valid settings can still fail when a model plugin resolves its

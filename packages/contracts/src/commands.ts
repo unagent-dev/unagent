@@ -100,11 +100,13 @@ export interface SessionHandle {
    * message never mixes two providers. Needs the session.command grant.
    * Throws `model_unknown` for a name it does not have.
    */
-  setModel(name: string, effort?: string | null): Promise<'now' | 'next-turn'>;
+  setModel(name: string, effort?: string | null, contextWindow?: number): Promise<'now' | 'next-turn'>;
   /** Current sticky tool presentation. */
   presentation(): 'native' | 'code' | 'auto';
   /** Switches tool presentation, logging `presentation/changed` for resume. */
   setPresentation(presentation: 'native' | 'code' | 'auto'): Promise<void>;
+  /** Sets the session auto-compaction trigger ratio in (0, 1]. */
+  setCompactionTriggerRatio(ratio: number): Promise<void>;
   /**
    * Submits `text` as the user's input, as if typed, with an optional mode for the turn that takes it.
    * Needs the session.command grant. Used by commands such as /workflow <prompt>.

@@ -26,6 +26,7 @@ export const sessionConfigFromSettings = (settings: Settings): Partial<SessionCo
     ...(settings.approval.fsScope === undefined ? {} : { fsScope: settings.approval.fsScope }),
   },
   ...(settings.selectedEffort === undefined ? {} : { initialEffort: settings.selectedEffort }),
+  ...(settings.selectedTriggerRatio === undefined ? {} : { compactionTriggerRatio: settings.selectedTriggerRatio }),
   ...(settings.defaultPresentation === undefined ? {} : { defaultPresentation: settings.defaultPresentation }),
   ...(settings.disabledTools === undefined ? {} : { disabledTools: [...settings.disabledTools] }),
   ...(settings.steer?.envelope === undefined ? {} : { steerEnvelope: settings.steer.envelope }),

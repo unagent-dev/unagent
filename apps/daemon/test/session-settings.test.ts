@@ -18,6 +18,13 @@ describe('sessionConfigFromSettings', () => {
     expect(Object.keys(absent).sort()).toEqual(['approvalBaseline', 'maxContextTokens', 'pluginSettings']);
   });
 
+  it('uses selected_model context and ratio for compaction limits', () => {
+    const settings = parse(`${MODEL}[selected_model]\nname = "default"\ncontext_window = 200000\ntrigger_ratio = 0.6\n`);
+    const config = sessionConfigFromSettings(settings);
+    expect(config.maxContextTokens).toBe(200_000);
+    expect(config.compactionTriggerRatio).toBe(0.6);
+  });
+
   it('maps [agent] disabled_tools, omits it when unset and rejects anything but tool names', () => {
     const settings = (value: string) => parse(`${MODEL}\n[agent]\ndisabled_tools = ${value}\n`);
     expect(sessionConfigFromSettings(settings('["channel_open", "github.search", "channel_open"]')).disabledTools).toEqual(['channel_open', 'github.search']);

@@ -1,7 +1,7 @@
 import { modelChoiceLabel, modelNameFor, modelPollMs, type CommandContext, type CommandDefinition, type CommandResult, type MenuItem, type ModelChoice, type ModelProviderStatus } from '@unagent/contracts';
 
 const DEFAULT_EFFORT = '--default';
-const USAGE = `usage: /model [<name> [<effort>]]`;
+const USAGE = `usage: /model [<name> [<effort>] [contextWindow]]`;
 const TAB = '#';
 const NONE = 'no models are configured; add a [providers.<name>] table to settings.toml';
 
@@ -9,6 +9,21 @@ const print = (text: string): CommandResult => ({ actions: [{ type: 'print', tex
 
 /** "128k" / "1M", so a long list stays readable. */
 const window = (tokens: number): string => (tokens >= 1_000_000 ? `${Math.round(tokens / 100_000) / 10}M` : `${Math.round(tokens / 1_000)}k`);
+
+/** Accepts tokens as a bare integer, `200k`, or `1M`. */
+const parseContextWindow = (arg: string | undefined): number | undefined => {
+  if (arg === undefined) return undefined;
+  const match = /^(\d+(?:\.\d+)?)\s*(k|m)?$/i.exec(arg.trim());
+  if (match === null) return undefined;
+  const amount = Number(match[1]);
+  const multiplier = match[2]?.toLowerCase() === 'k'
+    ? 1_000
+    : match[2]?.toLowerCase() === 'm'
+      ? 1_000_000
+      : 1;
+  const tokens = Math.round(amount * multiplier);
+  return Number.isInteger(tokens) && tokens >= 1_000 ? tokens : undefined;
+};
 
 /** What the endpoint said, in one dim line after the name: window, output limit, inputs, effort ladder. */
 const summary = (choice: ModelChoice): string => {
@@ -37,12 +52,15 @@ const preview = (choice: ModelChoice, current: string | null | undefined): strin
   return rows;
 };
 
-const item = (choice: ModelChoice, current: string, effort: string | null | undefined): MenuItem => ({
-  label: `${modelChoiceLabel(choice)}${choice.name === current ? '  ✓' : ''}`,
-  detail: summary(choice),
-  preview: preview(choice, choice.name === current ? effort : undefined),
-  command: `model ${choice.name}`,
-});
+const item = (choice: ModelChoice, current: string, effort: string | null | undefined): MenuItem => {
+  const hasEffort = (choice.info?.effortLevels?.length ?? 0) > 0;
+  return {
+    label: `${modelChoiceLabel(choice)}${choice.name === current ? '  ✓' : ''}`,
+    detail: summary(choice),
+    preview: preview(choice, choice.name === current ? effort : undefined),
+    command: hasEffort ? `model ${choice.name}` : `tui:form ${choice.name} default`,
+  };
+};
 
 /** Provider names in the order the directory lists them, so the tabs follow the settings file. */
 const providersOf = (models: readonly ModelChoice[]): string[] => [...new Set(models.map((choice) => choice.provider))];
@@ -112,13 +130,13 @@ const effortMenu = (choice: ModelChoice, current: string | null | undefined): Co
       label: 'default',
       detail: current === undefined || current === null ? 'current' : '',
       preview: ["Use this model entry's configured effort, or the provider default when none is set."],
-      command: `model ${choice.name} ${DEFAULT_EFFORT}`,
+      command: `tui:form ${choice.name} ${DEFAULT_EFFORT}`,
     },
     ...levelsOf(choice).map((level) => ({
       label: level,
       detail: level === current ? 'current' : '',
       preview: [`Send "${level}" as this model's thinking effort.`],
-      command: `model ${choice.name} ${level}`,
+      command: `tui:form ${choice.name} ${level}`,
     })),
   ];
   return {
@@ -136,17 +154,27 @@ const effortMenu = (choice: ModelChoice, current: string | null | undefined): Co
 };
 
 /** Applies a model/effort choice and reports what changed. */
-const switchTo = async (ctx: CommandContext, choice: ModelChoice, effort: string | null | undefined): Promise<CommandResult> => {
+const switchTo = async (
+  ctx: CommandContext,
+  choice: ModelChoice,
+  effort: string | null | undefined,
+  contextWindow?: number,
+): Promise<CommandResult> => {
   const currentModel = ctx.session.model();
   const currentEffort = ctx.session.reasoningEffort();
   const label = modelChoiceLabel(choice);
-  if (choice.name === currentModel && (effort ?? null) === (currentEffort ?? null)) {
+  if (
+    contextWindow === undefined
+    && choice.name === currentModel
+    && (effort ?? null) === (currentEffort ?? null)
+  ) {
     const suffix = effort === undefined ? '' : ` with effort ${effort ?? 'default'}`;
     return print(`already running ${label}${suffix} (${window(choice.contextWindow)})`);
   }
-  const when = await ctx.session.setModel(choice.name, effort);
+  const when = await ctx.session.setModel(choice.name, effort, contextWindow);
   const effortLabel = effort === undefined ? '' : ` · effort: ${effort ?? 'default'}`;
-  return print(`model: ${label} (${window(choice.contextWindow)})${effortLabel} · ${when === 'now' ? 'switched' : 'switches at the next turn'}`);
+  const windowLabel = contextWindow === undefined ? '' : ` · context: ${window(contextWindow)}`;
+  return print(`model: ${label} (${window(choice.contextWindow)})${windowLabel}${effortLabel} · ${when === 'now' ? 'switched' : 'switches at the next turn'}`);
 };
 
 const initialList = (models: readonly ModelChoice[], current: string, effort: string | null | undefined, statuses: readonly ModelProviderStatus[]): CommandResult => {
@@ -179,25 +207,39 @@ const notFound = (models: readonly ModelChoice[], name: string): CommandResult =
 };
 
 /** Resolves the optional effort argument and switches; a ladder-bearing model without one asks first. */
-const chooseModel = async (ctx: CommandContext, chosen: ModelChoice, effortArg: string | undefined): Promise<CommandResult> => {
+const chooseModel = async (
+  ctx: CommandContext,
+  chosen: ModelChoice,
+  effortArg: string | undefined,
+  windowArg: string | undefined,
+): Promise<CommandResult> => {
   const levels = levelsOf(chosen);
-  if (effortArg === undefined) return levels.length > 0 ? effortMenu(chosen, ctx.session.reasoningEffort()) : switchTo(ctx, chosen, undefined);
-  if (effortArg !== DEFAULT_EFFORT && levels.length > 0 && !levels.includes(effortArg)) {
+  const contextWindow = parseContextWindow(windowArg);
+  if (windowArg !== undefined && contextWindow === undefined) {
+    return print(`"${windowArg}" is not a context window; use a token count such as 200k or 1M`);
+  }
+  if (effortArg === undefined && contextWindow === undefined) {
+    return levels.length > 0 ? effortMenu(chosen, ctx.session.reasoningEffort()) : switchTo(ctx, chosen, undefined);
+  }
+  if (effortArg !== undefined && effortArg !== DEFAULT_EFFORT && levels.length > 0 && !levels.includes(effortArg)) {
     return print(`"${effortArg}" is not an effort level for ${chosen.name}; available: ${levels.join(', ')}`);
   }
-  return switchTo(ctx, chosen, effortArg === DEFAULT_EFFORT ? null : effortArg);
+  const effort = effortArg === undefined
+    ? (contextWindow === undefined ? undefined : ctx.session.reasoningEffort())
+    : effortArg === DEFAULT_EFFORT ? null : effortArg;
+  return switchTo(ctx, chosen, effort, contextWindow);
 };
 
 /** `/model`: the models of one provider, one tab each; choosing one may then ask for its effort. */
 export const modelCommand: CommandDefinition = {
   name: 'model',
-  description: 'List the models this session may run, or switch to one and pick its thinking effort',
-  argumentHint: '[name] [effort]',
+  description: 'List the models this session may run, or switch to one and set its effort/context window',
+  argumentHint: '[name] [effort] [contextWindow]',
   selection: 'run',
   async run(ctx) {
     const current = ctx.session.model();
     const effort = ctx.session.reasoningEffort();
-    const [first, second, extra] = ctx.args.split(/\s+/).filter((word) => word !== '');
+    const [first, second, third, extra] = ctx.args.split(/\s+/).filter((word) => word !== '');
 
     // Non-blocking snapshot: rebuild from whatever background discovery has
     // stored and make sure a fetch is running; never await every provider here.
@@ -230,6 +272,13 @@ export const modelCommand: CommandDefinition = {
       const choices = found.ambiguous.map(modelChoiceLabel).join(', ');
       return print(`model "${first}" is ambiguous across providers; use the provider-qualified key: ${choices}`);
     }
-    return found.choice === undefined ? notFound(models, first) : chooseModel(ctx, found.choice, second);
+    if (found.choice === undefined) return notFound(models, first);
+    const secondIsWindow = parseContextWindow(second) !== undefined;
+    return chooseModel(
+      ctx,
+      found.choice,
+      secondIsWindow ? undefined : second,
+      secondIsWindow ? second : third,
+    );
   },
 };

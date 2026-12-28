@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { CommandContext, ModelChoice, ModelProviderStatus } from '@unagent/contracts';
+import { compactionRatioCommand } from '../src/compaction-ratio.ts';
 import { modelCommand } from '../src/model.ts';
 
 const choice = (provider: string, id: string): ModelChoice => ({
@@ -29,6 +30,41 @@ const menuOf = (result: Awaited<ReturnType<typeof runModel>>) => {
   if (action?.type !== 'menu') throw new Error(`expected menu, got ${JSON.stringify(action)}`);
   return action.menu;
 };
+
+describe('/model context window', () => {
+  it('parses k/M suffixes and passes the window to setModel', async () => {
+    const setModel = vi.fn(async () => 'now' as const);
+    const session = baseSession({ setModel });
+
+    await runModel('p/m1 200k', session);
+    expect(setModel).toHaveBeenLastCalledWith('p/m1', null, 200_000);
+
+    await runModel('p/m1 high 1M', session);
+    expect(setModel).toHaveBeenLastCalledWith('p/m1', 'high', 1_000_000);
+  });
+
+  it('opens the two-field panel form after choosing a model', async () => {
+    const menu = menuOf(await runModel('', baseSession()));
+    expect(menu.items.some((item) => item.command === 'tui:form p/m1 default')).toBe(true);
+  });
+});
+
+describe('/compaction-ratio', () => {
+  it('accepts 0 < ratio <= 1 and rejects out-of-range values', async () => {
+    const setRatio = vi.fn(async () => undefined);
+    const session = baseSession({ setCompactionTriggerRatio: setRatio });
+    const ctx = { args: '0.6', session } as unknown as CommandContext;
+    await compactionRatioCommand.run(ctx);
+    expect(setRatio).toHaveBeenCalledWith(0.6);
+
+    await compactionRatioCommand.run({ ...ctx, args: '0' });
+    expect(setRatio).toHaveBeenLastCalledWith(0);
+    for (const args of ['-0.1', '1.5', 'abc']) {
+      await compactionRatioCommand.run({ ...ctx, args });
+    }
+    expect(setRatio).toHaveBeenCalledTimes(2);
+  });
+});
 
 describe('/model provider status menu', () => {
   it('opens immediately with a loading row, spinner flag, reload item and live poll hint', async () => {

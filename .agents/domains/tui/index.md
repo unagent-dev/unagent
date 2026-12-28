@@ -40,7 +40,7 @@ sends `turn.steer` (next-step injection into the same turn) and **Tab** sends
 `turn.submit` (explicit next-turn queue); without the capability Enter keeps
 the historical `turn.submit` behavior. Pending inputs live in `App.pending_inputs`
 (`PendingInput { kind: Steer|Queue|Notification, turn_id, text }`) and are rendered by
-`draw_pending_dock` in the auxiliary slot directly above the composer: it is
+`draw_pending_dock` in the auxiliary stack above the composer: it is
 backgroundless (pending text stays in the transcript layer until delivered),
 with cyan `↳ steer · turn <id>` rows for the active turn and teal `⇥ queue ·
 next turn` rows for the next turn; `pending_dock_height` reserves one trailing
@@ -60,9 +60,12 @@ so copied line breaks do not produce backgroundless blank gaps between lines.
 Background task reports use `source: "peer"` **and** `intent: "notification"` on
 `input/accepted`. Never classify the raw result/error `text` by prefix. Keep the
 `inputId` in the dock (even when idle) until a `turn/steered` or `turn/started`
-lists it. Both delivery paths append a magenta `◆ background task` header and
-the raw body, not a user echo or steer. `notification.{taskId,agentName,status}`
-adds detail when present. Agent history uses the same pending/delivered distinction.
+lists it. Both delivery paths append a `RowKind::Notification` row: only the
+`◆ background task` header is purple/bold; long bodies (more than 3 lines or
+180 chars) are collapsed behind a clickable `[+]` region and render in muted
+gray when expanded. The delivered row is not a user echo or steer.
+`notification.{taskId,agentName,status}` adds detail when present. Agent
+history uses the same pending/delivered distinction.
 For compact attach, `snapshot.pendingNotifications` restores unbound `{inputId,
 text, notification?}` records; delivered `transcript` items have `kind:
 "notification"`, `text`, and optional `notification`. Do not use
@@ -103,12 +106,26 @@ The bottom agent panel/picker (`draw_agent_panel`, compact `draw_agent_strip`
 when short) has `subagents` and `agents` top tabs and renders `App.agents`
 from attach `subagents` and `agent.changed`; each row reads the shared
 `AgentRef` (`reference = agent.subagent.unwrap_or(agent)`), and `kind` selects
-the tab and `[sub]`/`[agent]` badge. Its right column shows current activity
-and a hint to open the task tree; task records are not coupled into this list.
+the tab and `[sub]`/`[agent]` badge. It is a single full-width list with
+inline activity; the former right-hand task-detail column was removed so the
+agent panel and Task View stay decoupled. The panel reserves space only while
+`App.has_agent_panel()` (`App.agents` is non-empty). Root-owned running tasks do not open it:
+`main_running_tasks()` merges root `process_tasks` with running
+`background_tasks` whose `parent_session_id` is the root session and feeds the
+purple `draw_main_task_status` row above the composer. Tasks owned by nested
+agents remain in that agent's Task View group.
+
+The auxiliary stack order is plan, compaction strip, attachment tray, pending
+dock, main-task status, then the code-mode badge. Therefore, when the named
+statuses are present, the row nearest the composer is the code-mode tag,
+followed by main-task status, then plan; `draw_presentation_badge` receives its
+own bottom one-row rectangle instead of overlaying the plan header.
 
 The Task View (`draw_task_view`) is a centered floating overlay painted after
 the normal layout but before approval/confirmation modals. It opens with
-`/task-view` or `o` from the agent panel. It groups `App.task_view_groups()` by
+`/task-view` or `o` while tasks are running. With the agent panel open, `o`
+anchors the view to `selected_panel_agent_id()`; without an agent tree it opens
+the unanchored/main task view without setting `agent_picker_open`. It groups `App.task_view_groups()` by
 agent/session, shows only running tasks, and merges agent runs (`bg-n`, from
 `background/task` events) with live shell/process tasks (`shell:bgN`, from
 `ShellCapability.tasks()` / `session.processTasks` and `agent.processTasks`
@@ -125,10 +142,13 @@ selects that agent's first running task. Process tasks stream to append-only
 daemon list still-alive processes from the previous generation as `orphaned`
 rows (rendered as `[orphan]`); they can be tailed/killed by pid but are not
 adopted into the old in-memory process table. The bottom agent panel stays
-visible while an agent tree node exists or a task is running; retained completed
-process records alone do not keep it open. Rendering is covered by
-`agent_panel_marks_background_agents_with_bg_badge` and
-`task_detail_renders_in_selected_agent_column`.
+visible only while an agent tree node exists; running root-owned tasks keep
+the purple main-task row visible instead, and retained completed process
+records alone do not keep either surface open. Rendering is covered by
+`agent_panel_marks_background_agents_with_bg_badge`,
+`main_task_status_sits_between_plan_and_code_mode_badge`, and
+`task_view_renders_grouped_tasks` (the Task View test covers the centered
+overlay, not the removed right column).
 
 ## Non-obvious rules
 
