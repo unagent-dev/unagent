@@ -11,6 +11,7 @@ import { isolationForMode } from './session-policy.ts';
 import { requestUserInput } from './user-input.ts';
 import { readResultText, spillResult } from './result-text.ts';
 import { runAfterExecute, runBeforeApproval } from './stages.ts';
+import type { ToolDeferral } from './deferral.ts';
 
 export interface PipelineOptions {
   scope: Scope;
@@ -36,6 +37,8 @@ export interface PipelineOptions {
   mountTools: ReadonlySet<string>;
   /** Runs an approved script for run_script; absent without a plugin runner. */
   scripts?: ScriptHost;
+  /** Deferred tool loading of this session; absent sends every tool schema and lets every tool run. */
+  deferral?: ToolDeferral;
 }
 
 /** What one approved script may do: the tools it declared. Read-only ones run without asking; others still ask. */
@@ -64,6 +67,11 @@ export class ToolPipeline {
 
   constructor(options: PipelineOptions) {
     this.options = options;
+  }
+
+  /** This session's deferred tool loading; undefined when every tool is directly callable. */
+  get deferral(): ToolDeferral | undefined {
+    return this.options.deferral;
   }
 
   /** Forgets tools the user allowed "for this session"; used when the session's approval override is reset. */
@@ -101,6 +109,9 @@ export class ToolPipeline {
     const { scope } = this.options;
     const found = scope.get('tools').get(call.name);
     if (found === undefined) return error('unknown_tool', `no tool named "${call.name}"`);
+    // The schema of a deferred tool is not in the request until tool_search loads it.
+    const { deferral } = this.options;
+    if (deferral !== undefined && !deferral.isCallable(call.name)) return error('unknown_tool', deferral.refusal(call.name));
     const validator = scope.tryGet('validator');
     if (validator === undefined) return error('invalid_input', 'no schema validator is configured; refusing to run tools');
     const invalid = validator.validate(found.input, call.args);

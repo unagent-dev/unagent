@@ -11,6 +11,7 @@ import { recoverLog, type RecoveryResult } from './recovery.ts';
 import { Session, type SessionConfig } from './session.ts';
 import { buildSessionInit } from './session-init.ts';
 import { denyFilteredToolRegistry, filteredToolRegistry, layeredToolRegistry } from '../tools/registry.ts';
+import { startToolDeferral } from '../tools/deferral.ts';
 import { layeredCommandRegistry } from '../commands/registry.ts';
 import { runWaterfall } from '../host/hooks.ts';
 import type { SessionModelResolution } from './directory.ts';
@@ -339,6 +340,8 @@ export class SessionManager {
         for (const dispose of disposers) dispose();
       });
     }
+    // Deferred loading is per session: tool_search reads this session's tool layer and logs to its log.
+    const deferral = startToolDeferral(effectiveConfig.toolDeferral, scope, log);
     const provider = requireContract('workspace', scope.tryGet('workspace'), WORKSPACE_CONTRACTS, ['open'], 'add workspace-local to the profile');
     const workspace = await provider.open(cwd, workspaceOpenOptions(host));
     // Let profile plugins contribute session-scoped commands before the session
@@ -367,7 +370,7 @@ export class SessionManager {
       spawnHandle: (callId, signal, args) => this.tree.handle(session, callId, signal, args),
       mountRegistry: this.mounts.registry, mountTools: this.mounts.tools, modelInit,
       initialEffort: this.initialEffort, onModelChange: this.onModelChange, onCompactionRatioChange: this.onCompactionRatioChange,
-      pluginEvents: this.events, maxScriptCalls: config.maxScriptCalls,
+      pluginEvents: this.events, maxScriptCalls: config.maxScriptCalls, deferral,
     }));
     this.live.set(id, session);
     this.origins.set(id, { composition: lineage.composition ?? null, disabledTools });

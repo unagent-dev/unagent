@@ -9,6 +9,7 @@ import { AGENT_LAUNCH_TOOL_NAMES } from '@unagent/contracts';
 
 const CONTROL_TOOLS = new Set<string>([
   'run_script',
+  'tool_search',
   'plugin_list',
   'plugin_load',
   'plugin_search',

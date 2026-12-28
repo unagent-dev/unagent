@@ -52,6 +52,14 @@ const MIGRATIONS: readonly Migration[] = [
       return { ...log, header: { ...log.header, formatVersion: 6 } };
     },
   },
+  {
+    // v7 adds the durable `tool/loaded` event of deferred tool loading. Existing
+    // logs need no rewrite: without such an event every tool stays directly visible.
+    from: 6,
+    migrate(log) {
+      return { ...log, header: { ...log.header, formatVersion: 7 } };
+    },
+  },
 ];
 
 export const upgradeLog = (log: LoadedLog, migrations: readonly Migration[] = MIGRATIONS): LoadedLog => {
