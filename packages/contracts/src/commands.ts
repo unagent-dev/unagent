@@ -101,6 +101,24 @@ export interface SessionHandle {
    * Throws `model_unknown` for a name it does not have.
    */
   setModel(name: string, effort?: string | null): Promise<'now' | 'next-turn'>;
+  /**
+   * The operator's cap on the context limit (`/autocompact`), or null when the
+   * model's own context window is the limit.
+   */
+  autoCompactTokens(): number | null;
+  /** The context limit in effect now: the model's context window, capped by `autoCompactTokens()`. */
+  contextLimit(): number;
+  /**
+   * Sets (or, with null, clears) the cap for every session and persists it as
+   * `[agent] auto_compact`. Needs the session.command grant. A session already
+   * past the new limit is compacted: an idle one right away, a running one
+   * before its next model request. Resolves to whether the cap was persisted
+   * (it applies to this process only when the host has no settings file), the
+   * limit in effect afterwards, and whether this session's context is already
+   * past it. Throws `config_invalid` for anything but null or a whole number
+   * of tokens of at least `MIN_AUTO_COMPACT_TOKENS`.
+   */
+  setAutoCompactTokens(tokens: number | null): Promise<{ persisted: boolean; limit: number; overLimit: boolean }>;
   /** Current sticky tool presentation. */
   presentation(): 'native' | 'code' | 'auto';
   /** Switches tool presentation, logging `presentation/changed` for resume. */

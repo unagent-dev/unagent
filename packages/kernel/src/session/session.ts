@@ -1,79 +1,56 @@
-import { HarnessError, type BackgroundTaskNotification, type CallId, type ImageAttachment, type InputId, type JsonSchema, type JsonValue, type InputMode, type InputSource, type ModelChoice, type ModelDirectory, type ProcessTaskInfo, type SessionApprovalPolicy, type SessionHostOptions, type SpawnHandle, type SessionId, type SessionInfo, type Workspace } from '@unagent/contracts';
+import { HarnessError, type BackgroundTaskNotification, type ImageAttachment, type InputId, type JsonSchema, type InputMode, type InputSource, type ModelChoice, type ProcessTaskInfo, type SessionApprovalPolicy, type SessionHostOptions, type SpawnHandle, type SessionId, type SessionInfo } from '@unagent/contracts';
 import { runEmit } from '../host/hooks.ts';
-import type { PluginEventRegistry } from '../host/profile-check.ts';
 import type { Scope } from '../host/scope.ts';
 import { newInputId } from '../ids.ts';
 import type { EventLog } from '../log/event-log.ts';
-import { EMPTY_MOUNTS, type MountRegistry } from '../mounts/registry.ts';
+import { EMPTY_MOUNTS } from '../mounts/registry.ts';
 import { MountTable, type MountRef } from '../mounts/table.ts';
 import { ToolPipeline, type ScriptHost } from '../tools/pipeline.ts';
 import { createScriptHost } from '../scripts/host.ts';
 import { latestPolicy, normalizePolicy, sessionApprovalInfo } from '../tools/session-policy.ts';
 import { isWorkflowTurn } from '../scripts/workflow.ts';
 import { runTurn } from './turn.ts';
+import { SessionContextLimit } from './context-limit.ts';
+import { SessionLoop } from './session-loop.ts';
 import { resolveTurnOutputSchema } from './structured-output.ts';
-import type { SessionGrantBroker } from '../tools/session-grants.ts';
-import { createModelSwitcher, createSharedGrants } from './session-init.ts';
+import { createModelSwitcher, createSharedGrants, type SessionInit } from './session-init.ts';
 import type { ModelSwitcher } from './model-switch.ts';
 import { initialPresentation } from './directory.ts';
 import type { PreparedCatalog } from './catalog.ts';
 import { DEFAULT_SESSION_CONFIG, type SessionConfig } from './config.ts';
-import { SteerQueue, acceptSteer, acceptTaskNotification, type SteerResult } from './steer-inbox.ts';
+import { acceptSteer, acceptTaskNotification, type SteerQueue, type SteerResult } from './steer-inbox.ts';
 
 export { DEFAULT_SESSION_CONFIG };
 export type { SessionConfig };
 
 import type { SessionState, SessionUpdate } from './session-update.ts';
 
-export interface SessionInit {
-  id: SessionId;
-  scope: Scope;
-  log: EventLog;
-  cwd: string;
-  workspace: Workspace;
-  config: SessionConfig;
-  now?: () => number;
-  /** 0 for a top-level session; a subagent's child is its parent's depth + 1. */
-  depth?: number;
-  /** Tools this session may use; undefined means every registered tool. */
-  tools?: readonly string[];
-  /** Set for subagent sessions: the name the parent gave it. */
-  name?: string;
-  teamTools?: ReadonlySet<string>;
-  /** Risk of a delegation call from its input; see PipelineOptions.spawnRisk. */
-  spawnRisk?: (args: JsonValue) => 'low' | 'high';
-  /** The SpawnHandle for one call of a delegation tool. */
-  spawnHandle?: (callId: CallId, signal: AbortSignal, args: JsonValue) => SpawnHandle;
-  /** Plugins this agent may load at runtime, and the kernel tools that load them. */
-  mountable?: MountRegistry;
-  mountTools?: ReadonlySet<string>;
-  /** `[agent] max_script_calls`; null or absent means no limit. */
-  maxScriptCalls?: number | null;
-  /** The models this session may switch to; absent means it runs the profile's model only. */
-  models?: ModelDirectory;
-  /** The subagent catalog this session's delegation tools resolve against. */
-  catalog: PreparedCatalog;
-  /** Shared root-team approval grants. */
-  grantBroker?: SessionGrantBroker;
-  /** Root session id used to scope shared grants. */
-  grantScope?: SessionId;
-  /** Name of the profile's model, for `/model` to mark: what the session runs until it switches. */
-  defaultModel?: string;
-  /** Persisted `[selected_model].reasoning_effort`, adopted only before the session's own switch. */
-  initialEffort?: string;
-  /** Told after a switch is logged, so the daemon can write model/effort back to settings.toml. */
-  onModelChange?: (choice: ModelChoice, effort: string | null | undefined) => void;
-  /** Plugin event registry, passed to model steps for compaction salvage writes. */
-  pluginEvents?: PluginEventRegistry;
-}
-
 const NO_SPAWN = (): SpawnHandle => {
   throw new HarnessError('contract_violation', 'subagents are not available in this session');
 };
 
+/** The session's tool pipeline over its mounts; the approval policy is read for each call so a change applies at once. */
+const createPipeline = (
+  init: SessionInit,
+  mounts: MountTable,
+  sharedGrants: ReturnType<typeof createSharedGrants> | undefined,
+  sessionPolicy: () => SessionApprovalPolicy | null,
+  /** run_script support, when the profile has a runner that can run scripts. */
+  scriptHost: { scripts?: ScriptHost },
+): ToolPipeline => {
+  return new ToolPipeline({
+    scope: init.scope, log: init.log, sessionId: init.id, cwd: init.cwd, workspace: init.workspace,
+    approvalTimeoutMs: init.config.approvalTimeoutMs, spillChars: init.config.spillChars, now: init.now ?? Date.now,
+    sessionPolicy, ...(sharedGrants === undefined ? {} : { sharedGrants }),
+    teamTools: init.teamTools ?? new Set(), spawnHandle: init.spawnHandle ?? NO_SPAWN,
+    spawnRisk: init.spawnRisk ?? (() => 'low'), mounts, mountTools: init.mountTools ?? new Set(),
+    ...scriptHost,
+  });
+};
+
 /**
- * Session actor. Inputs queue in the inbox; while idle the next turn takes all
- * queued inputs. Interrupt is cooperative through one AbortController per turn.
+ * Session actor: what one conversation can do. Turn scheduling is {@link SessionLoop}'s;
+ * the model, tools, mounts and policies below are what a turn runs with.
  */
 export class Session {
   readonly id: SessionId;
@@ -87,22 +64,23 @@ export class Session {
   private readonly init: SessionInit;
   private readonly pipeline: ToolPipeline;
   private readonly mounts: MountTable;
-  /** Next-turn inputs, claimed wholesale when a turn starts (historical queue). */
-  private readonly inbox: InputId[] = [];
-  /** Next-step steers for the active turn, claimed at safe boundaries. */
-  readonly steers = new SteerQueue();
-  private readonly listeners = new Set<(update: SessionUpdate) => void>();
-  private stateValue: SessionState = 'idle';
-  private turnAbort: AbortController | undefined;
-  private loop: Promise<void> = Promise.resolve();
-  private failure: unknown = undefined;
+  /** When turns run: the inbox, the running turn and its interrupt. */
+  private readonly loop: SessionLoop;
   private approvalPolicyValue: SessionApprovalPolicy | null;
   /** Whether the running turn took an input with mode "workflow". */
   private workflowTurn = false;
   /** Sticky tool presentation; restored from the latest `presentation/changed`. */
   private presentationValue: 'native' | 'code' | 'auto';
   /** The model this session runs and the switch to another one; see model-switch.ts. */
-  readonly modelSwitch: ModelSwitcher; /** Session-default output schema, re-supplied by the host on resume. */ private hostOutputSchema?: JsonSchema;
+  readonly modelSwitch: ModelSwitcher;
+  /** Session-default output schema, re-supplied by the host on resume. */
+  private hostOutputSchema?: JsonSchema;
+  /** The context limit in effect and the compaction a lowered limit makes necessary. */
+  readonly contextLimit: SessionContextLimit;
+  /** Set when closing starts, so no new threshold compaction begins during the shutdown. */
+  private closing = false;
+  /** The teardown of a closed session, run at most once however often `close` is asked for. */
+  private teardown: Promise<void> | undefined;
 
   constructor(init: SessionInit) {
     this.init = init;
@@ -122,19 +100,24 @@ export class Session {
     const store = init.scope.tryGet('pluginStore');
     this.mounts = new MountTable(init.scope, init.mountable ?? EMPTY_MOUNTS, init.log,
       store === undefined ? undefined : { store, createdBy: { sessionId: init.id, agent: init.name ?? 'main' } });
-    this.pipeline = new ToolPipeline({
-      scope: init.scope, log: init.log, sessionId: init.id, cwd: init.cwd, workspace: init.workspace,
-      approvalTimeoutMs: init.config.approvalTimeoutMs, spillChars: init.config.spillChars, now: init.now ?? Date.now,
-      sessionPolicy: () => this.approvalPolicyValue, ...(sharedGrants === undefined ? {} : { sharedGrants }),
-      teamTools: init.teamTools ?? new Set(), spawnHandle: init.spawnHandle ?? NO_SPAWN,
-      spawnRisk: init.spawnRisk ?? (() => 'low'), mounts: this.mounts, mountTools: init.mountTools ?? new Set(),
-      ...this.scriptHost(init),
-    });
+    this.pipeline = createPipeline(init, this.mounts, sharedGrants, () => this.approvalPolicyValue, this.scriptHost(init));
     init.log.subscribe((event) => {
       runEmit(init.scope, 'session/event', event, () => undefined);
       this.publish({ kind: 'event', event });
     });
     init.workspace.shell.subscribeTasks?.(() => this.publish({ kind: 'processTasks', tasks: this.processTasks() }));
+    this.loop = new SessionLoop({
+      runTurn: (inputIds, signal) => this.runTurn(inputIds, signal),
+      // A model chosen during the turn takes over at its boundary, before the next one starts.
+      afterTurn: () => this.modelSwitch.applyPending(),
+    });
+    this.contextLimit = new SessionContextLimit({
+      sessionId: init.id, log: init.log, scope: init.scope, modelSwitch: this.modelSwitch,
+      ...(init.pluginEvents === undefined ? {} : { pluginEvents: init.pluginEvents }),
+      isTurnActive: () => this.isTurnActive(),
+      isClosed: () => this.closing || this.state === 'closed',
+      publish: (update) => this.publish(update),
+    });
   }
 
   /** run_script support when the profile has a runner that can run scripts. */
@@ -144,7 +127,15 @@ export class Session {
     return { scripts: createScriptHost({ runner, log: init.log, pipeline: () => this.pipeline, maxCalls: init.maxScriptCalls ?? null }) };
   }
 
-  get state(): SessionState { return this.stateValue; }
+  /** Idle, running a turn, or closed: no further input is accepted once closed. */
+  get state(): SessionState {
+    return this.loop.state;
+  }
+
+  /** Steers that arrived while a turn runs; the turn claims them at safe boundaries. */
+  get steers(): SteerQueue {
+    return this.loop.steers;
+  }
 
   /** A copy of the runtime limits captured when this session was created. */
   get runtimeConfig(): SessionConfig { return { ...this.init.config }; }
@@ -174,9 +165,9 @@ export class Session {
 
   /** Logs session/closed and closes the session; used when a parent closes its subagent. */
   async closeAsSubagent(by: string, reason: string): Promise<void> {
-    if (this.stateValue === 'closed') return;
+    if (this.state === 'closed') return;
     this.interrupt();
-    await this.loop;
+    await this.whenIdle();
     await this.log.append({ type: 'session/closed', by, reason });
     await this.close();
   }
@@ -287,7 +278,7 @@ export class Session {
     this.assertOpen();
     // A subagent runs the model its launcher composed for it, and may own `model` already.
     if (this.depth > 0) throw new HarnessError('contract_violation', 'the model of a subagent session follows its launcher and cannot be changed');
-    return this.modelSwitch.set(name, by, this.stateValue === 'running', effort);
+    return this.modelSwitch.set(name, by, this.state === 'running', effort);
   }
 
   /** Restores the model from the log on resume; the manager closes the session when it is gone. */
@@ -299,8 +290,7 @@ export class Session {
   applyHostControls(host?: SessionHostOptions): Promise<void> { this.hostOutputSchema = host?.outputSchema; return this.modelSwitch.applyHostOptions(host, this.depth); }
 
   subscribe(listener: (update: SessionUpdate) => void): () => void {
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
+    return this.loop.subscribe(listener);
   }
 
   async submit(text: string, source: InputSource, mode?: InputMode, options: { outputSchema?: JsonSchema; attachments?: readonly ImageAttachment[] } = {}): Promise<InputId> {
@@ -324,58 +314,66 @@ export class Session {
   killProcessTask = (id: string): void => this.init.workspace.shell.killTask?.(id);
 
   /** True while a turn is active and its abort controller has not fired. */
-  isTurnActive(): boolean { return this.stateValue === 'running' && this.turnAbort !== undefined && !this.turnAbort.signal.aborted; }
+  isTurnActive(): boolean {
+    return this.loop.isTurnActive();
+  }
 
   /** Re-queues inputs recovered from the log (accepted but never consumed). */
   enqueue(inputIds: InputId[]): void {
     this.assertOpen();
-    this.inbox.push(...inputIds);
-    if (this.stateValue === 'idle' && this.inbox.length > 0) this.startLoop();
+    this.loop.enqueue(inputIds);
   }
 
-  /** Returns false when there is no running turn. */
+  /** Asks the running turn to stop; returns false when there is none. */
   interrupt(): boolean {
-    if (this.turnAbort === undefined || this.turnAbort.signal.aborted) return false;
-    this.turnAbort.abort();
-    return true;
+    return this.loop.interrupt();
   }
 
-  /** Resolves when the inbox is drained and no turn is running. */
+  /** Resolves when the inbox is empty and no turn is running. */
   whenIdle(): Promise<void> {
-    return this.loop;
+    return this.loop.whenIdle();
   }
 
-  async close(): Promise<void> {
-    if (this.stateValue === 'closed') return;
-    this.interrupt();
-    await this.loop;
-    this.stateValue = 'closed';
-    // Background commands belong to the session; none outlive it.
-    this.init.workspace.shell.killAll?.();
-    await this.log.close();
-    await this.init.scope.dispose();
+  close(): Promise<void> {
+    // Asked for more than once (a failing loop, then the manager), the same teardown is awaited again.
+    this.teardown ??= this.tearDown();
+    return this.teardown;
   }
 
-  private startLoop(): void {
-    this.stateValue = 'running';
-    this.loop = this.drain().catch((error: unknown) => {
-      // The log is no longer trustworthy; stop accepting work and surface it.
-      this.failure = error; this.stateValue = 'closed';
-    });
+  private async tearDown(): Promise<void> {
+    this.closing = true;
+    // A threshold compaction still summarizing belongs to this session. Stopping it comes first:
+    // a turn waiting behind it on the compactor would otherwise hold up the loop's shutdown.
+    const stopped = this.contextLimit.stop();
+    if (this.state !== 'closed') await this.loop.close();
+    await stopped;
+    try {
+      // Background commands belong to the session; none outlive it.
+      this.init.workspace.shell.killAll?.();
+      await this.log.close();
+    } finally {
+      // The scope holds plugins and services of its own; they must not outlive the session because its log refused to close.
+      await this.init.scope.dispose();
+    }
   }
 
-  private async drain(): Promise<void> {
-    while (this.inbox.length > 0) {
-      const inputIds = this.inbox.splice(0);
-      // A loop or context chosen during the previous turn takes over now, never mid-turn.
-      await this.mounts.applyPending();
-      // The mode comes from the logged inputs, so a resumed turn gets the same guidance.
-      this.workflowTurn = isWorkflowTurn(this.log.events, inputIds);
-      this.turnAbort = new AbortController();
+  /**
+   * One turn over the claimed inputs, from its first model request to its
+   * last. When it returns, the loop parks late steers for the next turn.
+   */
+  private async runTurn(inputIds: InputId[], signal: AbortSignal): Promise<void> {
+    // A loop or context chosen during the previous turn takes over now, never mid-turn.
+    await this.mounts.applyPending();
+    // The mode comes from the logged inputs, so a resumed turn gets the same guidance.
+    this.workflowTurn = isWorkflowTurn(this.log.events, inputIds);
+    try {
       await runTurn({
         scope: this.init.scope, log: this.log, pipeline: this.pipeline, cwd: this.cwd,
-        maxContextTokens: this.modelSwitch.contextLimit(),
-        signal: this.turnAbort.signal, onDelta: (turnId, text) => this.publish({ kind: 'delta', turnId, text }),
+        // Read per request, so a limit lowered while the turn runs applies at its next step.
+        maxContextTokens: () => this.modelSwitch.contextLimit(),
+        autoCompactCap: () => this.contextLimit.bindingCap,
+        signal,
+        onDelta: (turnId, text) => this.publish({ kind: 'delta', turnId, text }),
         onReasoning: (turnId, text) => this.publish({ kind: 'reasoning', turnId, text }),
         sessionPolicy: () => this.approvalPolicyValue,
         reasoningEffort: () => this.modelSwitch.effort(),
@@ -392,32 +390,18 @@ export class Session {
         steerEnvelope: () => this.init.config.steerEnvelope !== false,
         outputSchema: resolveTurnOutputSchema(this.log.events, inputIds, this.hostOutputSchema),
       }, inputIds);
-      this.turnAbort = undefined; this.workflowTurn = false;
-      // Steers too late for this turn are parked in the next-turn inbox; the
-      // drain loop continues with them (D1: never silently drop a steer).
-      this.steers.flushInto(this.inbox);
-      // A model chosen during the turn takes over at its boundary, before the next one starts.
-      await this.modelSwitch.applyPending();
+    } finally {
+      this.workflowTurn = false;
     }
-    // The last inbox check and idle transition are synchronous; a completion
-    // arriving during the preceding await is already visible to the loop check.
-    this.stateValue = 'idle';
   }
 
   publish(update: SessionUpdate): void {
-    for (const listener of this.listeners) {
-      try {
-        listener(update);
-      } catch {
-        // A broken subscriber must not stop the session; transports handle their own errors.
-      }
-    }
+    this.loop.publish(update);
   }
 
   assertOpen(): void {
-    if (this.stateValue === 'closed') {
-      throw new HarnessError('session_closed', `session ${this.id} is closed`, { cause: this.failure });
+    if (this.state === 'closed') {
+      throw new HarnessError('session_closed', `session ${this.id} is closed`, { cause: this.loop.failure });
     }
   }
 }
-

@@ -65,6 +65,13 @@ export interface SessionRuntimeConfig {
   /** `[agent] disabled_tools` when the session was created: tools it neither sees nor runs. */
   disabledTools?: readonly string[];
   /**
+   * Operator cap on the context limit (`[agent] auto_compact`, set with
+   * `/autocompact`): the limit in effect is the model's context window or this
+   * value, whichever is smaller. Absent when unset. Unlike the rest of the
+   * snapshot it is a global setting: the current operator value wins on resume.
+   */
+  autoCompactTokens?: number;
+  /**
    * Session-scoped settings slices for prompt/section plugins keyed by plugin
    * name (for example `memory-local`). Generic and JSON-safe; plugins validate
    * their own slice.

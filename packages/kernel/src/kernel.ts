@@ -37,6 +37,8 @@ export interface KernelOptions {
   initialEffort?: string;
   /** Told after a session's model/effort switches; the daemon writes it back to settings.toml. */
   onModelChange?: (choice: ModelChoice, effort: string | null | undefined) => void;
+  /** Told first when `/autocompact` sets or clears the cap; the daemon writes it back to settings.toml. */
+  onAutoCompactChange?: (tokens: number | null) => void | Promise<void>;
   /**
    * Runs after a session scope forks and its composition plugins load, before
    * the session serves turns. Used to shadow process-level services (for
@@ -194,7 +196,14 @@ export const createKernel = async (options: KernelOptions): Promise<Kernel> => {
       ...(maxContextTokens === undefined ? {} : { maxContextTokens }),
     };
   };
-  const sessions = new SessionManager(profile, resolveConfig, events, teamTools, catalog, { registry: mounts, tools: mountTools }, models, options.selectedModel, options.now, options.onModelChange, options.initialEffort, options.provideSessionServices, options.resolveSessionModels, options.resolveSessionCatalog, catalogToolsForView, options.extraBaseToolNames, options.backgroundTaskMaxPerSession);
+  const sessions = new SessionManager({
+    profile, config: resolveConfig, events, teamTools, catalog, mounts: { registry: mounts, tools: mountTools }, models,
+    defaultModel: options.selectedModel, now: options.now,
+    onModelChange: options.onModelChange, initialEffort: options.initialEffort, onAutoCompactChange: options.onAutoCompactChange,
+    provideSessionServices: options.provideSessionServices, resolveSessionModels: options.resolveSessionModels,
+    resolveSessionCatalog: options.resolveSessionCatalog, catalogToolsForView, extraBaseToolNames: options.extraBaseToolNames,
+    backgroundTaskMaxPerSession: options.backgroundTaskMaxPerSession,
+  });
   return {
     root,
     profile,

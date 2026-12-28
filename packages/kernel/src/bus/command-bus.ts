@@ -165,6 +165,20 @@ export class CommandBus {
         this.require(principal, 'session.command');
         return session.setModel(name, principal.id, effort);
       },
+      autoCompactTokens: () => {
+        live();
+        return session.contextLimit.cap ?? null;
+      },
+      contextLimit: () => {
+        live();
+        return session.contextLimit.value;
+      },
+      setAutoCompactTokens: async (tokens) => {
+        live();
+        this.require(principal, 'session.command');
+        const { persisted } = await this.sessions.setAutoCompactTokens(tokens);
+        return { persisted, limit: session.contextLimit.value, overLimit: session.contextLimit.isOverLimit() };
+      },
       presentation: () => {
         live();
         return session.presentation();

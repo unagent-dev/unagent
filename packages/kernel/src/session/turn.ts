@@ -5,6 +5,7 @@ import type { Scope } from '../host/scope.ts';
 import { newTurnId } from '../ids.ts';
 import type { EventLog } from '../log/event-log.ts';
 import type { ToolPipeline } from '../tools/pipeline.ts';
+import type { ContextLimitSource } from './context-pressure.ts';
 import { TurnController, type TurnEnding } from './turn-handle.ts';
 
 /** How long an agent loop has to return after an interrupt. A kernel constant, not a setting. */
@@ -15,7 +16,10 @@ export interface TurnEnv {
   log: EventLog;
   pipeline: ToolPipeline;
   cwd: string;
-  maxContextTokens: number;
+  /** The context limit, read for every model request so `/autocompact` reaches a running turn. */
+  maxContextTokens: ContextLimitSource;
+  /** The operator's `/autocompact` cap when one is in effect, named in an over-limit failure. */
+  autoCompactCap?: () => number | undefined;
   signal: AbortSignal;
   onDelta: (turnId: TurnId, text: string) => void;
   onReasoning: (turnId: TurnId, text: string) => void;

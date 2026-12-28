@@ -1,4 +1,4 @@
-import { HarnessError } from '@unagent/contracts';
+import { HarnessError, MIN_AUTO_COMPACT_TOKENS } from '@unagent/contracts';
 import { isToolName } from '@unagent/kernel';
 
 /** `[agent]` numeric and presentation limits validated from settings.toml. */
@@ -13,6 +13,8 @@ export interface AgentLimitsSettings {
   defaultPresentation?: 'native' | 'code' | 'auto';
   /** `[agent] disabled_tools`: tools left out of the model's schemas and of execution. */
   disabledTools?: string[];
+  /** `[agent] auto_compact`: context limit every session auto-compacts at (set with `/autocompact`); absent means the model's window. */
+  autoCompactTokens?: number;
 }
 
 const fail = (file: string, message: string): never => {
@@ -68,6 +70,16 @@ const readDisabledTools = (file: string, raw: unknown): string[] | undefined => 
   return [...new Set(value as string[])];
 };
 
+/** `[agent] auto_compact`: a whole token count; the effective limit is the smaller of it and the model's window. */
+const readAutoCompactTokens = (file: string, raw: unknown): number | undefined => {
+  const value = agentTable(file, raw)?.auto_compact;
+  if (value === undefined) return undefined;
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < MIN_AUTO_COMPACT_TOKENS) {
+    fail(file, `agent.auto_compact must be a whole number of tokens of at least ${MIN_AUTO_COMPACT_TOKENS}, such as 400000`);
+  }
+  return value as number;
+};
+
 /** Reads every `[agent]` limit; absent keys stay absent so callers can distinguish unset. */
 export const readAgentLimits = (file: string, raw: unknown): AgentLimitsSettings => {
   const maxSteps = readAgentLimit(file, raw, 'max_steps');
@@ -75,11 +87,13 @@ export const readAgentLimits = (file: string, raw: unknown): AgentLimitsSettings
   const scriptHintAfter = readHintAfter(file, raw);
   const defaultPresentation = readDefaultPresentation(file, raw);
   const disabledTools = readDisabledTools(file, raw);
+  const autoCompactTokens = readAutoCompactTokens(file, raw);
   return {
     ...(maxSteps === undefined ? {} : { maxSteps }),
     ...(maxScriptCalls === undefined ? {} : { maxScriptCalls }),
     ...(scriptHintAfter === undefined ? {} : { scriptHintAfter }),
     ...(defaultPresentation === undefined ? {} : { defaultPresentation }),
     ...(disabledTools === undefined ? {} : { disabledTools }),
+    ...(autoCompactTokens === undefined ? {} : { autoCompactTokens }),
   };
 };

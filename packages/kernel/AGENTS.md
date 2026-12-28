@@ -15,8 +15,13 @@ Its only runtime workspace dependency is `@unagent/contracts`.
 ## Start here
 
 - `src/kernel.ts` — `createKernel` and top-level wiring.
-- `src/session/` — `manager.ts`, `session.ts`, `turn.ts`, `turn-handle.ts`,
-  `model-call.ts`, `agent-tree.ts`, `snapshot.ts`, `recovery.ts`.
+- `src/session/` — `turn.ts`, `turn-handle.ts`, `model-call.ts`, `agent-tree.ts`,
+  `snapshot.ts`, `recovery.ts`, and the session split by responsibility:
+  `manager.ts` (registry of live sessions), `session-starter.ts` (builds one
+  session's scope and services), `session-init.ts` (`SessionInit`, `Lineage`),
+  `session.ts` (what a conversation can do), `session-loop.ts` (inbox, running
+  turn, interrupt), `context-limit.ts` (the `/autocompact` cap and threshold
+  compaction).
 - `src/bus/command-bus.ts` — single grant-checked client-action entry point.
 - `src/host/plugin-host.ts`, `src/host/plugin-context.ts` — activation order,
   scopes and disposers.

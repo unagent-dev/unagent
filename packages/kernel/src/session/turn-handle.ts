@@ -19,7 +19,7 @@ import type { EventLog } from '../log/event-log.ts';
 import type { ToolPipeline } from '../tools/pipeline.ts';
 import { requireContext } from './context.ts';
 import { runModelStep, type ModelCallEnv } from './model-call.ts';
-import type { SalvageState } from './context-pressure.ts';
+import type { ContextLimitSource, SalvageState } from './context-pressure.ts';
 import { evaluateStructuredOutput } from './structured-output.ts';
 import { HintCounter, withScriptHint } from '../scripts/hints.ts';
 import { RUN_SCRIPT } from '../scripts/tool.ts';
@@ -30,7 +30,8 @@ export interface TurnControllerEnv {
   log: EventLog;
   pipeline: ToolPipeline;
   cwd: string;
-  maxContextTokens: number;
+  maxContextTokens: ContextLimitSource;
+  autoCompactCap?: () => number | undefined;
   turnId: TurnId;
   /** The user's interrupt for this turn. */
   signal: AbortSignal;
@@ -240,9 +241,9 @@ export class TurnController {
   }
 
   private modelEnv(): ModelCallEnv {
-    const { scope, cwd, maxContextTokens, turnId, log, onDelta, onReasoning, sessionPolicy, reasoningEffort, workflowMode, collaborativeAgents, presentation, pluginSettings, pluginEvents, onCompactProgress, steerEnvelope, outputSchema } = this.env;
+    const { scope, cwd, maxContextTokens, autoCompactCap, turnId, log, onDelta, onReasoning, sessionPolicy, reasoningEffort, workflowMode, collaborativeAgents, presentation, pluginSettings, pluginEvents, onCompactProgress, steerEnvelope, outputSchema } = this.env;
     return {
-      scope, cwd, maxContextTokens, turnId, log, onDelta, onReasoning,
+      scope, cwd, maxContextTokens, autoCompactCap, turnId, log, onDelta, onReasoning,
       events: () => log.events, append: (draft) => this.append(draft),
       ...(pluginEvents === undefined ? {} : { pluginEvents }),
       ...(onCompactProgress === undefined ? {} : { onCompactProgress: (progress: CompactProgress) => onCompactProgress(turnId, progress) }),

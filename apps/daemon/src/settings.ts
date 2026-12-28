@@ -41,6 +41,8 @@ export interface Settings extends CodexDetection {
   defaultPresentation?: 'native' | 'code' | 'auto';
   /** `[agent] disabled_tools`: tools left out of the model's schemas and of execution. */
   disabledTools?: string[];
+  /** `[agent] auto_compact`: context limit every session auto-compacts at (set with `/autocompact`); absent means the model's window. */
+  autoCompactTokens?: number;
   /** `[steer]`: mid-turn steer presentation options. */
   steer?: { envelope?: boolean };
   /** `[mcp.servers.<name>]`: the MCP servers the daemon connects to; see mcp-settings.ts. */

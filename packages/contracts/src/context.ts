@@ -44,6 +44,9 @@ export interface CompactProgress {
   outputTokens?: number;
 }
 
+/** The smallest context limit `/autocompact` and `[agent] auto_compact` accept: below it no prompt with tool schemas fits. */
+export const MIN_AUTO_COMPACT_TOKENS = 1_000;
+
 /** What the kernel hands a compactor when a request estimate is over the limit. */
 export interface SalvageContext {
   /** Session the salvage runs for; keys the compactor's per-session lock. */
