@@ -54,17 +54,33 @@ struct Cli {
 }
 
 fn parse_args() -> Cli {
+    parse_args_from(std::env::args().skip(1))
+}
+
+fn parse_args_from<I>(args: I) -> Cli
+where
+    I: IntoIterator<Item = String>,
+{
     let mut cli = Cli::default();
     let mut positionals: Vec<String> = Vec::new();
-    let mut args = std::env::args().skip(1);
+    let mut args = args.into_iter();
     while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--socket" => cli.socket = args.next(),
-            "--cwd" => cli.cwd = args.next(),
-            "--session" => cli.session = args.next(),
+        let (flag, inline_value) =
+            arg.split_once('=')
+                .map_or((arg.as_str(), None), |(flag, value)| {
+                    if matches!(flag, "--socket" | "--cwd" | "--session" | "--server-mode") {
+                        (flag, Some(value.to_string()))
+                    } else {
+                        (arg.as_str(), None)
+                    }
+                });
+        match flag {
+            "--socket" => cli.socket = inline_value.or_else(|| args.next()),
+            "--cwd" => cli.cwd = inline_value.or_else(|| args.next()),
+            "--session" => cli.session = inline_value.or_else(|| args.next()),
             "--pick-session" => cli.pick_session = true,
             "--no-daemon" => cli.no_daemon = true,
-            "--server-mode" => cli.server_mode = args.next(),
+            "--server-mode" => cli.server_mode = inline_value.or_else(|| args.next()),
             // Recommended sandboxed yolo preset (allow-all + sandbox on + fs workspace).
             "--yolo" => cli.yolo = Some(YoloMode::Sandboxed),
             // Whole-machine yolo (Claude bare-metal bypassPermissions flavor).
@@ -298,8 +314,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         .unwrap_or_else(|| ".".to_string());
 
     let server_mode = host::ServerMode::parse(cli.server_mode.as_deref(), cli.no_daemon);
-    let (mut reader, mut writer, runtime_proxy) = establish_runtime(server_mode, &socket_path)
-        .map_err(|message| io::Error::other(message))?;
+    let (mut reader, mut writer, runtime_proxy) =
+        establish_runtime(server_mode, &socket_path).map_err(io::Error::other)?;
     // Keep the ephemeral stdio proxy (--no-daemon) alive for the whole session.
     // For Auto/Shared this is None and the TUI talks to the shared daemon directly.
     let _runtime_proxy = runtime_proxy;
@@ -1133,6 +1149,46 @@ fn handle_key(app: &mut App, key: KeyEvent) {
     }
 
     if app.command_menu.is_some() {
+        if app.menu_form.is_some() {
+            match key.code {
+                KeyCode::Esc => app.cancel_menu_form(),
+                KeyCode::Tab | KeyCode::Down => {
+                    if let Some(form) = app.menu_form.as_mut() {
+                        form.active = 1;
+                        form.error = None;
+                    }
+                }
+                KeyCode::BackTab | KeyCode::Up => {
+                    if let Some(form) = app.menu_form.as_mut() {
+                        form.active = 0;
+                        form.error = None;
+                    }
+                }
+                KeyCode::Backspace => {
+                    if let Some(form) = app.menu_form.as_mut() {
+                        if form.active == 0 {
+                            form.context_window.pop();
+                        } else {
+                            form.ratio.pop();
+                        }
+                        form.error = None;
+                    }
+                }
+                KeyCode::Enter => app.submit_menu_form(),
+                KeyCode::Char(c) if !c.is_control() => {
+                    if let Some(form) = app.menu_form.as_mut() {
+                        if form.active == 0 {
+                            form.context_window.push(c);
+                        } else {
+                            form.ratio.push(c);
+                        }
+                        form.error = None;
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
         match key.code {
             KeyCode::Esc => app.close_command_menu(),
             KeyCode::Up => app.menu_index = app.menu_index.saturating_sub(1),
@@ -1233,7 +1289,7 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         && app.input.is_empty()
         && app.cursor == 0
         && key.modifiers.is_empty()
-        && app.has_panel_items()
+        && app.has_agent_panel()
     {
         app.switch_agent_tab(if key.code == KeyCode::Left { -1 } else { 1 });
         return;
@@ -1243,12 +1299,16 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         && app.input.is_empty()
         && app.cursor == 0
         && key.modifiers.is_empty()
-        && app.has_panel_items()
+        && app.has_running_tasks()
         && !app.agent_detail_focus
     {
-        app.agent_picker_open = true;
-        let agent_id = app.selected_panel_agent_id();
-        app.open_task_view(Some(agent_id));
+        if app.has_agent_panel() {
+            app.agent_picker_open = true;
+            let agent_id = app.selected_panel_agent_id();
+            app.open_task_view(Some(agent_id));
+        } else {
+            app.open_task_view(None);
+        }
         return;
     }
 
@@ -1256,7 +1316,7 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         && app.input.is_empty()
         && app.cursor == 0
         && key.modifiers.is_empty()
-        && app.has_panel_items()
+        && app.has_agent_panel()
     {
         app.open_agent_picker();
         return;
@@ -1321,9 +1381,21 @@ fn handle_key(app: &mut App, key: KeyEvent) {
 
 #[cfg(test)]
 mod tests {
-    use super::{handle_key, is_exit_alias};
+    use super::{handle_key, is_exit_alias, parse_args_from};
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use serde_json::json;
+
+    #[test]
+    fn parses_equals_style_value_options() {
+        let cli = parse_args_from([
+            "--server-mode=shared".to_string(),
+            "--socket=/tmp/daemon.sock".to_string(),
+            "--session=session-1".to_string(),
+        ]);
+        assert_eq!(cli.server_mode.as_deref(), Some("shared"));
+        assert_eq!(cli.socket.as_deref(), Some("/tmp/daemon.sock"));
+        assert_eq!(cli.session.as_deref(), Some("session-1"));
+    }
 
     fn test_app_with_tasks() -> crate::model::App {
         let (writer, _reader) = crate::transport::test_pair().expect("socket pair");
@@ -1362,14 +1434,35 @@ mod tests {
     }
 
     #[test]
-    fn plain_o_opens_task_view_without_opening_picker_first() {
+    fn o_from_selected_subagent_anchors_that_agent_task_group() {
+        let mut app = test_app_with_tasks();
+        app.session_id = "root".to_string();
+        app.agents.push(serde_json::json!({
+            "subagent": {
+                "sessionId": "child-1",
+                "name": "scout",
+                "depth": 1,
+                "kind": "subagent"
+            }
+        }));
+        app.agent_picker_open = true;
+        app.agent_picker_index = 1;
+
+        handle_key(&mut app, key(KeyCode::Char('o')));
+        assert!(app.task_view_open);
+        assert_eq!(app.task_view_anchor.as_deref(), Some("child-1"));
+        assert_eq!(app.task_view_selection, 0);
+    }
+
+    #[test]
+    fn plain_o_opens_task_view_without_opening_agent_panel() {
         let mut app = test_app_with_tasks();
         app.session_id = "root".to_string();
         assert!(!app.agent_picker_open);
 
         handle_key(&mut app, key(KeyCode::Char('o')));
         assert!(app.task_view_open);
-        assert!(app.agent_picker_open);
+        assert!(!app.agent_picker_open);
     }
 
     #[test]

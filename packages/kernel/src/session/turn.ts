@@ -33,6 +33,8 @@ export interface TurnEnv {
   scriptHintEvery?: number;
   /** Per-session model-request cap; undefined lets the loop use its own config. */
   maxSteps?: number | null;
+  /** Session override for the auto-compaction trigger ratio; 0 means immediate pressure. */
+  compactionTriggerRatio?: () => number | undefined;
   /** JSON Schema enforced on this turn's terminal output (turn override or session default). */
   outputSchema?: JsonSchema;
   pluginEvents?: PluginEventRegistry;

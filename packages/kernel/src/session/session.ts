@@ -62,7 +62,7 @@ export interface SessionInit {
   /** Persisted `[selected_model].reasoning_effort`, adopted only before the session's own switch. */
   initialEffort?: string;
   /** Told after a switch is logged, so the daemon can write model/effort back to settings.toml. */
-  onModelChange?: (choice: ModelChoice, effort: string | null | undefined) => void;
+  onModelChange?: (choice: ModelChoice, effort: string | null | undefined, contextWindow: number) => void; onCompactionRatioChange?: (ratio: number) => void;
   /** Plugin event registry, passed to model steps for compaction salvage writes. */
   pluginEvents?: PluginEventRegistry;
 }
@@ -102,7 +102,7 @@ export class Session {
   /** Sticky tool presentation; restored from the latest `presentation/changed`. */
   private presentationValue: 'native' | 'code' | 'auto';
   /** The model this session runs and the switch to another one; see model-switch.ts. */
-  readonly modelSwitch: ModelSwitcher; /** Session-default output schema, re-supplied by the host on resume. */ private hostOutputSchema?: JsonSchema;
+  readonly modelSwitch: ModelSwitcher; /** Session-default output schema, re-supplied by the host on resume. */ private hostOutputSchema?: JsonSchema; private compactionTriggerRatio?: number;
 
   constructor(init: SessionInit) {
     this.init = init;
@@ -117,7 +117,7 @@ export class Session {
     // settings-derived mode seed stays separate so info().sessionApproval does
     // not present a fresh baseline as a user change.
     this.approvalPolicyValue = latestPolicy(init.log.events);
-    this.presentationValue = initialPresentation(init.log.events, init.config.defaultPresentation);
+    this.presentationValue = initialPresentation(init.log.events, init.config.defaultPresentation); this.compactionTriggerRatio = init.config.compactionTriggerRatio;
     this.modelSwitch = createModelSwitcher(init);
     const store = init.scope.tryGet('pluginStore');
     this.mounts = new MountTable(init.scope, init.mountable ?? EMPTY_MOUNTS, init.log,
@@ -163,6 +163,7 @@ export class Session {
       approval: sessionApprovalInfo(this.init.scope.tryGet('approver'), this.approvalPolicyValue?.mode),
       sessionApproval: this.approvalPolicyValue,
       contextLimit: this.modelSwitch.contextLimit(),
+      compactionTriggerRatio: this.compactionTriggerRatio,
       presentation: this.presentationValue,
     };
   }
@@ -241,6 +242,9 @@ export class Session {
     this.presentationValue = presentation;
   }
 
+  /** Sets the session's auto-compaction high-water ratio; must be in (0, 1]. */
+  async setCompactionTriggerRatio(ratio: number): Promise<void> { this.assertOpen(); if (!Number.isFinite(ratio) || ratio < 0 || ratio > 1) throw new HarnessError('contract_violation', 'compaction trigger ratio must be between 0 and 1'); this.compactionTriggerRatio = ratio; this.init.onCompactionRatioChange?.(ratio); }
+
   /** The user's approval override for this session, or null when the profile policy applies unchanged. */
   approvalPolicy(): SessionApprovalPolicy | null {
     return this.approvalPolicyValue;
@@ -283,11 +287,11 @@ export class Session {
    * `model/changed`; during a turn it waits for the next boundary so one
    * assistant message never mixes two providers.
    */
-  async setModel(name: string, by: string, effort?: string | null): Promise<'now' | 'next-turn'> {
+  async setModel(name: string, by: string, effort?: string | null, contextWindow?: number): Promise<'now' | 'next-turn'> {
     this.assertOpen();
     // A subagent runs the model its launcher composed for it, and may own `model` already.
     if (this.depth > 0) throw new HarnessError('contract_violation', 'the model of a subagent session follows its launcher and cannot be changed');
-    return this.modelSwitch.set(name, by, this.stateValue === 'running', effort);
+    return this.modelSwitch.set(name, by, this.stateValue === 'running', effort, contextWindow);
   }
 
   /** Restores the model from the log on resume; the manager closes the session when it is gone. */
@@ -386,6 +390,7 @@ export class Session {
         pluginSettings: () => this.init.config.pluginSettings ?? {},
         scriptHintEvery: this.init.config.scriptHintEvery,
         ...(this.init.config.maxSteps === undefined ? {} : { maxSteps: this.init.config.maxSteps }),
+        compactionTriggerRatio: () => this.compactionTriggerRatio,
         ...(this.init.pluginEvents === undefined ? {} : { pluginEvents: this.init.pluginEvents }),
         onCompactProgress: (turnId, progress) => this.publish({ kind: 'compact', turnId, progress }),
         claimSteerBatch: () => this.steers.claim(),

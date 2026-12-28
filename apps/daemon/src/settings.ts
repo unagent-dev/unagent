@@ -12,7 +12,7 @@ import { readAgentExtras, rejectOldSubagents, type AgentExtras } from './agent-s
 import { readMcpServers, type McpServerEntry } from './mcp-settings.ts';
 import { readMemorySettings, type MemorySettings } from './memory-settings.ts';
 import type { ProviderEntry } from './provider-settings.ts';
-import { DEFAULT_CONTEXT_WINDOW, PLACEHOLDER_KEY, hasInlineKey, readModels, type ModelEntry } from './model-settings.ts';
+import { DEFAULT_CONTEXT_WINDOW, PLACEHOLDER_KEY, applySelectedModelEnv, envContextWindow, envTriggerRatio, hasInlineKey, readModels, type ModelEntry } from './model-settings.ts';
 
 /** ~/.unAgent/settings.toml after validation. Keys are snake_case in the file, camelCase here. */
 export interface Settings extends CodexDetection {
@@ -22,6 +22,10 @@ export interface Settings extends CodexDetection {
   selectedModel: string;
   /** `[selected_model] reasoning_effort`: the effort fresh top-level sessions start with. */
   selectedEffort?: string;
+  /** `[selected_model] context_window`: the override fresh top-level sessions start with. */
+  selectedContextWindow?: number;
+  /** `[selected_model] trigger_ratio`: auto-compaction threshold share. */
+  selectedTriggerRatio?: number;
   approval: ApprovalClientConfig;
   /** `[sandbox]` OS shell isolation defaults. */
   sandbox: SandboxSettings;
@@ -218,7 +222,7 @@ export const parseSettings = (file: string, text: string, env: NodeJS.ProcessEnv
   // Opt-out still lets a selection persisted by an older version resolve to the
   // built-in Codex endpoint (selection only; no login discovery).
   const virtualProviders = codexDetection.codexAutoDetect === false ? [builtinCodexProvider] : [];
-  const { models, selectedModel, selectedEffort, providers } = readModels(file, root, BUILTIN_PLUGINS, legacy, virtualProviders);
+  const { models, selectedModel, selectedEffort, selectedContextWindow, selectedTriggerRatio, providers } = readModels(file, root, BUILTIN_PLUGINS, legacy, virtualProviders);
   // A Codex-only proxy is injected into every Codex plugin config in memory so
   // the provider/auth/catalog fetch all use it. It is never persisted.
   const codexProxyUrl = codexDetection.codexProxyUrl;
@@ -234,7 +238,10 @@ export const parseSettings = (file: string, text: string, env: NodeJS.ProcessEnv
   const memory = readMemorySettings(file, root.memory);
   const backgroundTasks = readBackgroundTasksSettings(file, root.background_tasks);
   return {
-    models: resolvedModels, selectedModel, ...(selectedEffort === undefined ? {} : { selectedEffort }), approval: readApproval(file, root.approval), sandbox: readSandbox(file, root.sandbox), backgroundTasks, memory, ...codexDetection,
+    models: resolvedModels, selectedModel, ...(selectedEffort === undefined ? {} : { selectedEffort }),
+    ...(selectedContextWindow === undefined ? {} : { selectedContextWindow }),
+    ...(selectedTriggerRatio === undefined ? {} : { selectedTriggerRatio }),
+    approval: readApproval(file, root.approval), sandbox: readSandbox(file, root.sandbox), backgroundTasks, memory, ...codexDetection,
     ...(agents === undefined ? {} : { agents }),
     ...agentLimits,
     ...(steer === undefined ? {} : { steer }),
@@ -245,23 +252,21 @@ export const parseSettings = (file: string, text: string, env: NodeJS.ProcessEnv
 
 /** Environment variables override fields of the selected model, so one-off runs need no file edit. */
 export const applyEnvOverrides = (settings: Settings, env: NodeJS.ProcessEnv): Settings => {
-  const models = settings.models.map((entry) => {
-    if (entry.name !== settings.selectedModel) return entry;
-    const config = { ...entry.config };
-    if (env.UNAGENT_MODEL_BASE_URL) config.baseUrl = env.UNAGENT_MODEL_BASE_URL;
-    if (env.UNAGENT_MODEL) config.model = env.UNAGENT_MODEL;
-    if (env.UNAGENT_API_KEY_ENV) {
-      config.apiKeyEnv = env.UNAGENT_API_KEY_ENV;
-      delete config.apiKey;
-    }
-    return { ...entry, config };
-  });
+  const contextWindow = envContextWindow(env);
+  const triggerRatio = envTriggerRatio(env);
+  const models = settings.models.map((entry) => entry.name === settings.selectedModel
+    ? applySelectedModelEnv(entry, env, contextWindow)
+    : entry);
   const approval = { ...settings.approval };
   const backgroundTasks = applyBackgroundTaskEnvOverrides(settings.backgroundTasks, env);
   const criticalEnv = env.UNAGENT_ALLOW_CRITICAL_REMOVAL;
   if (criticalEnv === '1' || criticalEnv === 'true') approval.allowCriticalRemoval = true;
   else if (criticalEnv === '0' || criticalEnv === 'false') approval.allowCriticalRemoval = false;
-  return { ...settings, models, approval, backgroundTasks };
+  return {
+    ...settings, models, approval, backgroundTasks,
+    ...(contextWindow === undefined ? {} : { selectedContextWindow: contextWindow }),
+    ...(triggerRatio === undefined ? {} : { selectedTriggerRatio: triggerRatio }),
+  };
 };
 
 export type LoadResult =

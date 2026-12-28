@@ -101,6 +101,10 @@ describe('switching the model of a session', () => {
     expect(alpha.requests).toHaveLength(2);
   });
 
+  it('applies and restores a context-window override', async () => { const alpha = new FakeModel([say('ok')]); const { kernel, store } = await boot({ model: alpha, models: [entry('alpha', alpha, 1_000_000)], selectedModel: 'alpha' }); const session = await kernel.sessions.create({ cwd: '/w' });
+    expect(await session.setModel('alpha', 'test', null, 200_000)).toBe('now'); expect(session.info().contextLimit).toBe(200_000); expect(eventsOfType(session.log.events, 'model/changed').at(-1)).toMatchObject({ model: 'alpha', contextWindow: 200_000 });
+    const second = await boot({ model: alpha, models: [entry('alpha', alpha, 1_000_000)], selectedModel: 'alpha', store }); const { session: resumed } = await second.kernel.sessions.resume(session.id); expect(resumed.info().contextLimit).toBe(200_000); });
+
   it('waits for the turn boundary, so one assistant message never mixes providers', async () => {
     const alpha = new FakeModel([hang([{ type: 'text.delta', text: 'thinking' }])]);
     const beta = new FakeModel([say('from beta')]);
@@ -295,7 +299,7 @@ describe('switching the model of a session', () => {
     expect(menu.menu.title).toContain('Thinking effort · [beta] beta');
     expect(menu.menu.highlight).toBe('default');
     expect(menu.menu.items.map((item) => item.label)).toEqual(['default', 'low', 'medium', 'high']);
-    expect(menu.menu.items[0]?.command).toBe('model beta --default');
+    expect(menu.menu.items[0]?.command).toBe('tui:form beta --default');
 
     const switched = await kernel.bus.runCommand(me, session.id, 'model', 'beta high');
     expect(switched.actions).toEqual([{ type: 'print', text: 'model: [beta] beta (128k) · effort: high · switched' }]);
@@ -332,9 +336,10 @@ describe('switching the model of a session', () => {
     const other = await kernel.bus.runCommand(me, session.id, 'model', '#beta');
     const betaTab = (other.actions[0] as unknown as { menu: { items: { label: string; command?: string; preview?: string[] }[] } }).menu;
     expect(betaTab.items.map((item) => item.label)).toEqual(['[beta] beta', '↻ Reload beta']);
-    expect(betaTab.items[0]?.command).toBe('model beta');
+    const betaItem = betaTab.items.find((item) => item.label === '[beta] beta');
+    expect(betaItem?.command).toBe('tui:form beta default');
     // The preview carries the description and what the endpoint said.
-    expect(betaTab.items[0]?.preview).toEqual(['The careful one.', 'provider: beta', 'context window: 128k']);
+    expect(betaItem?.preview).toEqual(['The careful one.', 'provider: beta', 'context window: 128k']);
 
     const switched = await kernel.bus.runCommand(me, session.id, 'model', 'beta');
     expect(switched.actions).toEqual([{ type: 'print', text: 'model: [beta] beta (128k) · switched' }]);

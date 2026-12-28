@@ -30,19 +30,28 @@ it, and continues into the normal session UI. Esc/Ctrl-C cancels with exit code 
 ## Background task notifications
 
 The bottom agent panel lists **subagents** and **collaborative agents** with
-status and `[bg]`. Task records live in an independent right-side Task View:
-open it with `/task-view`, or select an agent and press `o` to anchor the tree
-to that agent. It is a centered floating overlay. The tree groups running agent
-runs and live shell/build processes under their owner; only task rows are
-selectable, ages refresh while the panel is open, and the panel closes
-automatically when no tasks are running. Use `j/k` to choose, Enter to open
-history/output, `x` to kill, `Esc`/`q` or the top-right `[x]` to close.
+status and `[bg]`; it is tied to the agent tree, not to shell tasks. When only
+main-session shell/build tasks or root-spawned background agent runs are
+active, the agent panel stays closed and a purple `◆ main tasks …` status row
+appears above the composer.
+
+Task records live in an independent centered Task View: open it with
+`/task-view`, press `o` when running tasks exist, or select an agent and press
+`o` to anchor the tree to that agent. The tree groups running agent runs and
+live shell/build processes under their owner; only task rows are selectable,
+ages refresh while the panel is open, and the panel closes automatically when
+no tasks are running. Use `j/k` to choose, Enter to open history/output, `x`
+to kill, `Esc`/`q` or the top-right `[x]` to close.
+
+Above the composer, the fixed status order from nearest the input upward is:
+code-mode tag, main-task status, then plan.
 
 A `◆ pending · background task` entry above the composer is a read-only report,
 not a steer or a request for input. When the model receives it in the current
 or next turn, the entry moves into the transcript under a `◆ background task`
-header marked `delivered`. The header shows the task status, agent name, and
-ID when available; the lines below are the task’s result or error. Your draft
+header marked `delivered`. Only the header is purple; long result/error bodies
+are collapsed behind `[+]` and can be expanded with Enter or a click. The
+header shows the task status, agent name, and ID when available. Your draft
 stays in the composer throughout.
 
 ## CLI

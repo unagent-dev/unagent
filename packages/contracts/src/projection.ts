@@ -98,6 +98,8 @@ export interface SessionInfo {
   /** The user's override for this session; optional so older daemons still parse. */
   sessionApproval?: SessionApprovalPolicy | null;
   contextLimit: number;
+  /** Session auto-compaction trigger ratio; optional for older daemons. */
+  compactionTriggerRatio?: number;
   /** Tool presentation mode; optional so older daemons still parse. Defaults to native. */
   presentation?: 'native' | 'code' | 'auto';
 }

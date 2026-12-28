@@ -35,9 +35,8 @@ export const SETTINGS_REFERENCE_TEMPLATE = `# ==================================
 # The name must match ^[a-z][a-z0-9-]*$ (lowercase letters/digits/dash; no length cap).
 # -----------------------------------------------------------------------------
 # [models.deepseek]
-# # Built-in model plugin:
-# #   "model-openai-auto" (default) - try /responses, fall back to /chat/completions; explicit compat/responses force one protocol
-# #   "model-anthropic"              - the Anthropic Messages API
+# # Built-in model plugin: "model-openai-auto" (default; Responses then Chat Completions),
+# #   "model-openai-compat", "model-responses", or "model-anthropic".
 # plugin = "model-openai-compat"
 #
 # # Chat endpoint base URL (do not include /chat/completions).
@@ -46,39 +45,32 @@ export const SETTINGS_REFERENCE_TEMPLATE = `# ==================================
 # # Model id sent to the endpoint.
 # model = "deepseek-chat"
 #
-# # Credentials: prefer an environment variable. Set api_key_env to the NAME
-# # of the variable that holds the key (the variable itself is read, not its value).
+# # Credentials: api_key_env names the env var holding the key; alternatively api_key = "sk-..." (file is 0600).
 # api_key_env = "DEEPSEEK_API_KEY"
-# # Alternatively put the key directly here (file is stored 0600):
-# # api_key = "sk-..."
 #
 # # Optional request headers, e.g. for a gateway that needs a team header.
 # # [models.deepseek.headers]
 # # "X-Team" = "my-team"
 #
-# # Max prompt tokens before a request is refused instead of sent.
-# # Integer >= 1000; omit for the built-in default of 1,000,000.
+# # Max prompt tokens (integer >= 1000); omit for the 1,000,000 default.
 # context_window = 1000000
 #
-# # Thinking/reasoning effort for this model. Accepted levels depend on the
-# # provider; common values are "low", "medium", "high", "max" (DeepSeek uses
-# # "low"/"high"/"max"). Invalid levels are reported when you switch live.
+# # Thinking/reasoning effort; common values are low/medium/high/max (DeepSeek: low/high/max).
 # reasoning_effort = "high"
 #
 # # Extended thinking: "enabled" or "disabled"; omit for the provider default.
 # thinking = "enabled"
 #
-# # Description the main agent sees when it picks a model for a subagent.
-# description = "Fast general-purpose model"
-#
-# # Levels advertised for /model when the endpoint does not expose /models.
-# effort_levels = ["low", "high", "max"]
+# description = "Fast general-purpose model"  # shown when picking a subagent model
+# effort_levels = ["low", "high", "max"]  # advertised when /models lacks levels
 
 # Which [models.<name>] the main agent starts on.
 # [selected_model]
 # name = "deepseek"
 # # Optional default effort for fresh top-level sessions.
 # reasoning_effort = "high"
+# # Context-window override (integer tokens; /model menu accepts 200k or 1M).
+# context_window = 200000
 
 # -----------------------------------------------------------------------------
 # Style B: a provider endpoint with automatic model discovery.
@@ -91,15 +83,12 @@ export const SETTINGS_REFERENCE_TEMPLATE = `# ==================================
 # plugin = "model-openai-compat"
 # base_url = "https://api.deepseek.com"
 # api_key_env = "DEEPSEEK_API_KEY"
-# # GET /models is fetched in parallel per provider with 3 exponential-backoff retries;
-# # /model opens instantly, polls while loading, shows the error reason, and the r key reloads only the active provider.
-# discover = true  # optional source = "model-source-http" (default) or "model-source-reasoning-efforts"
-# # Only model ids matching these globs are offered (omit to offer all).
-# allow = ["deepseek-chat", "deepseek-reasoner"]
+# # GET /models is fetched in parallel with retries; /model polls while loading and r reloads the active provider.
+# discover = true  # optional source = "model-source-http" or "model-source-reasoning-efforts"
+# allow = ["deepseek-chat", "deepseek-reasoner"]  # omit to offer all ids
 # context_window = 1000000
 # effort_levels = ["low", "high", "max"]
-# # Per-model effort overrides keyed by the endpoint's own model id:
-# # [providers.deepseek.effort_levels_by_model]
+# # [providers.deepseek.effort_levels_by_model] per-model effort overrides:
 # # "deepseek-reasoner" = ["high", "max"]
 #
 # [selected_model]
@@ -132,10 +121,11 @@ export const SETTINGS_REFERENCE_TEMPLATE = `# ==================================
 # [codex]
 # auto_detect = false  # proxy_url = "http://127.0.0.1:1086" sets a Codex-only proxy that beats global [network]; bare host:port -> http://, and UNAGENT_CODEX_PROXY overrides it
 
-# Override the selected model without editing this file: UNAGENT_MODEL_BASE_URL,
-#   UNAGENT_MODEL, UNAGENT_API_KEY_ENV (name of the env var holding the key).
-#   e.g. UNAGENT_MODEL=gpt-4o UNAGENT_API_KEY_ENV=OPENAI_API_KEY unagent
+# Override the selected model without editing this file: UNAGENT_MODEL_BASE_URL, UNAGENT_MODEL,
+#   UNAGENT_API_KEY_ENV, UNAGENT_CONTEXT_WINDOW (200k/1M; alias UNAGENT_MODEL_CONTEXT_WINDOW).
+#   e.g. UNAGENT_CONTEXT_WINDOW=200k UNAGENT_MODEL=gpt-4o unagent
 # /model tuning (optional): UNAGENT_MODEL_RETRIES (0-10, dflt 3), UNAGENT_MODEL_DISCOVERY_TIMEOUT_MS (dflt 5000), UNAGENT_MODEL_POLL_MS (dflt 900)
+# # selected_model.trigger_ratio = 0.85  # auto-compaction share (0..1), set via /model panel
 
 
 # =============================================================================

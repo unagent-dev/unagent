@@ -14,8 +14,8 @@ export interface ModelSwitcherOptions {
   initialEffort?: string;
   /** The limit the session starts with, before any switch. */
   contextLimit: number;
-  /** Told after the switch is logged, so the daemon can persist model and effort. */
-  onChange?: (choice: ModelChoice, effort: string | null | undefined) => void;
+  /** Told after the switch is logged, so the daemon can persist model, effort and window. */
+  onChange?: (choice: ModelChoice, effort: string | null | undefined, contextWindow: number) => void;
 }
 
 /**
@@ -29,10 +29,17 @@ export class ModelSwitcher {
   private providerValue: string | null;
   /** Thinking-effort override chosen with the model; undefined when never set. */
   private effortValue: string | null | undefined;
+  /** Session-scoped context-window override; undefined uses the model directory value. */
+  private contextOverride: number | undefined;
   /** Removes the session's own `model` service again, revealing the profile's. */
   private disposer: (() => void) | undefined;
   private limit: number;
-  private pending: { opened: OpenedModel; by: string; effort: string | null | undefined } | null = null;
+  private pending: {
+    opened: OpenedModel;
+    by: string;
+    effort: string | null | undefined;
+    contextWindow: number | undefined;
+  } | null = null;
 
   constructor(options: ModelSwitcherOptions) {
     this.options = options;
@@ -102,17 +109,23 @@ export class ModelSwitcher {
    * Switches the model, or holds the request until the running turn ends. The
    * provider is loaded first, so a name that does not work changes nothing.
    */
-  async set(name: string, by: string, running: boolean, effort?: string | null): Promise<'now' | 'next-turn'> {
+  async set(
+    name: string,
+    by: string,
+    running: boolean,
+    effort?: string | null,
+    contextWindow?: number,
+  ): Promise<'now' | 'next-turn'> {
     const directory = this.options.directory;
     if (directory === undefined) {
       throw new HarnessError('model_unknown', 'this daemon configured no models to switch to');
     }
     const opened = await directory.open(name);
     if (running) {
-      this.pending = { opened, by, effort };
+      this.pending = { opened, by, effort, contextWindow };
       return 'next-turn';
     }
-    await this.commit(opened, by, effort);
+    await this.commit(opened, by, effort, { contextWindow });
     return 'now';
   }
 
@@ -140,7 +153,12 @@ export class ModelSwitcher {
     this.disposer = this.options.scope.provide('model', opened.provider);
     this.value = opened.choice.name;
     this.providerValue = opened.choice.provider;
-    this.limit = opened.choice.contextWindow;
+    const latest = latestModel(this.options.log.events);
+    const loggedWindow = latest?.contextWindow;
+    this.contextOverride = loggedWindow !== undefined && loggedWindow !== opened.choice.contextWindow
+      ? loggedWindow
+      : undefined;
+    this.limit = this.contextOverride ?? opened.choice.contextWindow;
   }
 
   /** Neither an exact name nor an old normalized/hashed alias may change the logged provider. */
@@ -157,14 +175,16 @@ export class ModelSwitcher {
     const pending = this.pending;
     if (pending === null) return;
     this.pending = null;
-    await this.commit(pending.opened, pending.by, pending.effort);
+    await this.commit(pending.opened, pending.by, pending.effort, {
+      contextWindow: pending.contextWindow,
+    });
   }
 
   private async commit(
     opened: OpenedModel,
     by: string,
     effort: string | null | undefined,
-    options: { readonly notify?: boolean } = {},
+    options: { readonly notify?: boolean; readonly contextWindow?: number } = {},
   ): Promise<void> {
     // A scope refuses a second `model` of its own, so the old shadow goes first; the
     // provider is already opened, so nothing can fail between the two calls. This is
@@ -181,15 +201,18 @@ export class ModelSwitcher {
     this.value = opened.choice.name;
     this.providerValue = opened.choice.provider;
     this.effortValue = effort;
-    this.limit = opened.choice.contextWindow;
+    if (options.contextWindow !== undefined) {
+      this.contextOverride = options.contextWindow;
+    }
+    this.limit = this.contextOverride ?? opened.choice.contextWindow;
     const reasoning = typeof effort === 'string' ? effort : (opened.provider.reasoning ?? null);
     await this.options.log.append({
       type: 'model/changed', model: opened.choice.name, provider: opened.choice.provider,
-      contextWindow: opened.choice.contextWindow, ...(effort === undefined ? {} : { effort }), reasoning, by,
+      contextWindow: this.limit, ...(effort === undefined ? {} : { effort }), reasoning, by,
     });
     // Host selections are ephemeral: record the event for resume but never write
     // the operator's global settings.toml via the persistent onChange hook.
-    if (options.notify !== false) this.options.onChange?.(opened.choice, effort);
+    if (options.notify !== false) this.options.onChange?.(opened.choice, effort, this.limit);
   }
 
   /**

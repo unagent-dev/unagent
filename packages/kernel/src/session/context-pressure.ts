@@ -53,7 +53,11 @@ const rearm = (state: SalvageState, estimate: number, limit: number): void => {
 
 /** Sizes one request against the limit and decides whether to run the compactor first. */
 export const measurePressure = (
-  env: { events: () => readonly SessionEvent[]; maxContextTokens: number },
+  env: {
+    events: () => readonly SessionEvent[];
+    maxContextTokens: number;
+    compactionTriggerRatio?: number;
+  },
   estimate: number,
   compactor: ContextCompactor | undefined,
   state: SalvageState,
@@ -61,8 +65,8 @@ export const measurePressure = (
   // The char estimate under-counts dense contexts; never trigger later than the real last usage.
   const pressure = Math.max(estimate, latestObservedInput(env.events(), compactor?.owner) ?? 0);
   const overLimit = estimate > env.maxContextTokens;
-  const ratio = compactor?.triggerRatio ?? 1;
-  const highWater = ratio > 0 && ratio <= 1 ? env.maxContextTokens * ratio : env.maxContextTokens;
+  const ratio = env.compactionTriggerRatio ?? compactor?.triggerRatio ?? 1;
+  const highWater = ratio >= 0 && ratio <= 1 ? env.maxContextTokens * ratio : env.maxContextTokens;
   rearm(state, estimate, env.maxContextTokens);
   return { pressure, overLimit, salvageDue: state.settledAt === undefined && compactor !== undefined && (overLimit || pressure > highWater) };
 };

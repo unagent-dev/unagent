@@ -45,6 +45,85 @@ export const readContextWindow = (file: string, value: unknown, path: string): n
   return window as number;
 };
 
+/** Parses `200000`, `200k`, `200K`, `1M`, or `1m` into tokens. */
+export const parseContextWindowTokens = (value: unknown, source = 'context window'): number => {
+  if (typeof value === 'number') {
+    if (!Number.isInteger(value) || value < 1_000) {
+      throw new HarnessError('config_invalid', `${source} must be an integer of at least 1000`);
+    }
+    return value;
+  }
+  if (typeof value !== 'string') {
+    throw new HarnessError('config_invalid', `${source} must be a number, e.g. 200k or 1M`);
+  }
+  const match = /^\s*(\d+(?:\.\d+)?)\s*(k|m)?\s*$/i.exec(value.trim());
+  if (match === null) {
+    throw new HarnessError('config_invalid', `${source} must be a number, e.g. 200k or 1M`);
+  }
+  const amount = Number(match[1]);
+  const suffix = match[2]?.toLowerCase();
+  const multiplier = suffix === 'k' ? 1_000 : suffix === 'm' ? 1_000_000 : 1;
+  const tokens = Math.round(amount * multiplier);
+  if (!Number.isInteger(tokens) || tokens < 1_000) {
+    throw new HarnessError('config_invalid', `${source} must be at least 1000 tokens`);
+  }
+  return tokens;
+};
+
+/** Startup env override for the selected model's window. */
+export const envContextWindow = (env: NodeJS.ProcessEnv): number | undefined => {
+  const raw = env.UNAGENT_CONTEXT_WINDOW ?? env.UNAGENT_MODEL_CONTEXT_WINDOW;
+  return raw === undefined ? undefined : parseContextWindowTokens(raw, 'UNAGENT_CONTEXT_WINDOW');
+};
+
+/** Startup env override for the auto-compaction trigger ratio. */
+export const envTriggerRatio = (env: NodeJS.ProcessEnv): number | undefined => {
+  const raw = env.UNAGENT_COMPACTION_TRIGGER_RATIO ?? env.UNAGENT_TRIGGER_RATIO;
+  if (raw === undefined) return undefined;
+  const ratio = Number(raw);
+  if (!Number.isFinite(ratio) || ratio < 0 || ratio > 1) {
+    throw new HarnessError('config_invalid', `UNAGENT_COMPACTION_TRIGGER_RATIO must be between 0 and 1: ${raw}`);
+  }
+  return ratio;
+};
+
+/** Applies one-off model endpoint/key/window env overrides to the selected entry. */
+export const applySelectedModelEnv = (
+  entry: ModelEntry,
+  env: NodeJS.ProcessEnv,
+  contextWindow: number | undefined,
+): ModelEntry => {
+  const config = { ...entry.config };
+  if (env.UNAGENT_MODEL_BASE_URL) config.baseUrl = env.UNAGENT_MODEL_BASE_URL;
+  if (env.UNAGENT_MODEL) config.model = env.UNAGENT_MODEL;
+  if (env.UNAGENT_API_KEY_ENV) {
+    config.apiKeyEnv = env.UNAGENT_API_KEY_ENV;
+    delete config.apiKey;
+  }
+  return { ...entry, config, ...(contextWindow === undefined ? {} : { contextWindow }) };
+};
+
+const readSelectedContextWindow = (file: string, raw: unknown): number | undefined => {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined;
+  const value = (raw as Record<string, unknown>).context_window;
+  if (value === undefined) return undefined;
+  return readContextWindow(file, value, 'selected_model');
+};
+
+const readSelectedTriggerRatio = (file: string, raw: unknown): number | undefined => {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined;
+  const value = (raw as Record<string, unknown>).trigger_ratio;
+  if (value === undefined) return undefined;
+  if (typeof value !== 'number') {
+    return fail(file, 'selected_model.trigger_ratio must be a number between 0 and 1');
+  }
+  const ratio = value;
+  if (!Number.isFinite(ratio) || ratio < 0 || ratio > 1) {
+    return fail(file, 'selected_model.trigger_ratio must be a number between 0 and 1');
+  }
+  return ratio;
+};
+
 const readPlugin = (file: string, entry: Record<string, unknown>, path: string, builtins: Record<string, PluginDefinition<unknown>>): string => {
   const plugin = entry.plugin ?? DEFAULT_PLUGIN;
   if (typeof plugin !== 'string' || builtins[plugin] === undefined) fail(file, `${path}.plugin: ${JSON.stringify(plugin)} is not a built-in plugin`);
@@ -144,10 +223,19 @@ export const readModels = (
   builtins: Record<string, PluginDefinition<unknown>>,
   legacy?: ModelEntry,
   virtualProviders: readonly ProviderEntry[] = [],
-): { models: ModelEntry[]; selectedModel: string; selectedEffort?: string; providers: ProviderEntry[] } => {
+): {
+  models: ModelEntry[];
+  selectedModel: string;
+  selectedEffort?: string;
+  selectedContextWindow?: number;
+  selectedTriggerRatio?: number;
+  providers: ProviderEntry[];
+} => {
   const models = Object.entries(root.models === undefined ? {} : table(file, root.models, 'models')).map(([name, raw]) => readEntry(file, name, raw, builtins));
   const providers = readProviders(file, root.providers, builtins);
   const selectedEffort = readSelectedEffort(file, root.selected_model);
+  const selectedContextWindow = readSelectedContextWindow(file, root.selected_model);
+  const selectedTriggerRatio = readSelectedTriggerRatio(file, root.selected_model);
   if (legacy !== undefined) {
     if (models.some((model) => model.name === legacy.name)) fail(file, `[model] and [models.${legacy.name}] both define the "${legacy.name}" model; keep one`);
     models.unshift(legacy);
@@ -155,6 +243,7 @@ export const readModels = (
   // `[selected_model] provider + model` names a model the endpoint serves; its entry is the
   // endpoint's config, so the main agent can run it without a hand-written [models.x] table.
   const named = readSelectedProvider(file, root.selected_model);
+  let selectedModel: string;
   if (named !== null) {
     const provider = providers.find((item) => item.name === named.provider)
       ?? virtualProviders.find((item) => item.name === named.provider);
@@ -162,28 +251,36 @@ export const readModels = (
       throw new HarnessError('config_invalid', `${file}: selected_model.provider "${named.provider}" is not a [providers.<name>] table`);
     }
     const entry = entryFromProvider(provider, named.model);
-    // A hand-written `[models.<same name>]` keeps its own endpoint, so the note above still
-    // holds: `[selected_model]` decides which model runs, not which config that name means.
     if (!models.some((model) => model.name === entry.name)) models.push(entry);
-    return { models, selectedModel: entry.name, ...(selectedEffort === undefined ? {} : { selectedEffort }), providers };
+    selectedModel = entry.name;
+  } else {
+    if (models.length === 0) {
+      fail(file, 'no model is configured: add [providers.<name>] + [selected_model] provider/model, or a [models.<name>] table plus [selected_model]');
+    }
+    const selected = readSelected(file, root.selected_model) ?? legacySelection(file, legacy);
+    if (!models.some((model) => model.name === selected)) {
+      fail(file, `selected_model "${selected}" is not one of the configured models: ${models.map((model) => model.name).join(', ')}`);
+    }
+    selectedModel = selected;
   }
-  if (models.length === 0) {
-    fail(file, 'no model is configured: add [providers.<name>] + [selected_model] provider/model, or a [models.<name>] table plus [selected_model]');
-  }
-  // Only `[selected_model]` picks the model: the `[models.<name>]` tables around it are
-  // the list `/model` switches between, never an implicit default.
-  const selected = readSelected(file, root.selected_model) ?? legacySelection(file, legacy);
-  if (!models.some((model) => model.name === selected)) {
-    fail(file, `selected_model "${selected}" is not one of the configured models: ${models.map((model) => model.name).join(', ')}`);
-  }
-  return { models, selectedModel: selected, ...(selectedEffort === undefined ? {} : { selectedEffort }), providers };
+  const result: ReturnType<typeof readModels> = { models, providers, selectedModel };
+  if (selectedEffort !== undefined) result.selectedEffort = selectedEffort;
+  if (selectedContextWindow !== undefined) result.selectedContextWindow = selectedContextWindow;
+  if (selectedTriggerRatio !== undefined) result.selectedTriggerRatio = selectedTriggerRatio;
+  return result;
 };
 
 /** The entry the main agent runs on. */
-export const selectedModel = (settings: { models: readonly ModelEntry[]; selectedModel: string }): ModelEntry => {
+export const selectedModel = (settings: {
+  models: readonly ModelEntry[];
+  selectedModel: string;
+  selectedContextWindow?: number;
+}): ModelEntry => {
   const entry = settings.models.find((model) => model.name === settings.selectedModel);
   if (entry === undefined) throw new HarnessError('config_invalid', `selected_model "${settings.selectedModel}" is not configured`);
-  return entry;
+  return settings.selectedContextWindow === undefined
+    ? entry
+    : { ...entry, contextWindow: settings.selectedContextWindow };
 };
 
 /** True when a model has its key written in the file. */

@@ -66,8 +66,7 @@ export interface ModelCallEnv {
   pluginSettings?: () => Readonly<Record<string, unknown>>;
   /** Whether projected steer messages get the anchoring envelope. */
   steerEnvelope?: () => boolean;
-  /** Active output schema for this turn; injected as a prompt note when present. */
-  outputSchema?: JsonSchema;
+  outputSchema?: JsonSchema; compactionTriggerRatio?: () => number | undefined;
 }
 
 export type StepOutcome =
@@ -323,7 +322,7 @@ export const runModelStep = async (env: ModelCallEnv, step: number, signal: Abor
   const estimate = estimateTokens(request);
   const compactor = getCompactor(env);
   const state = env.salvageState ?? {};
-  const { pressure, overLimit, salvageDue } = measurePressure(env, estimate, compactor, state);
+  const { pressure, overLimit, salvageDue } = measurePressure({ ...env, compactionTriggerRatio: env.compactionTriggerRatio?.() }, estimate, compactor, state);
   if (salvageDue) {
     state.settledAt = estimate;
     const salvaged = await trySalvage(env, pressure, signal);

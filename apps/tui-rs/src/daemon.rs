@@ -232,7 +232,7 @@ pub fn ensure_daemon(socket_path: &str) -> Result<(), String> {
             ));
         }
         let elapsed = started.elapsed().as_secs();
-        if elapsed >= 10 && elapsed % 5 == 0 && elapsed != last_reported {
+        if elapsed >= 10 && elapsed.is_multiple_of(5) && elapsed != last_reported {
             last_reported = elapsed;
             eprintln!("unagent: still starting local runtime… {elapsed}s (first launch or plugin loading can take a while)");
         }

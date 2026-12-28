@@ -160,10 +160,10 @@ export class CommandBus {
         live();
         return session.reasoningEffort();
       },
-      setModel: async (name, effort) => {
+      setModel: async (name, effort, contextWindow) => {
         live();
         this.require(principal, 'session.command');
-        return session.setModel(name, principal.id, effort);
+        return session.setModel(name, principal.id, effort, contextWindow);
       },
       presentation: () => {
         live();
@@ -173,6 +173,11 @@ export class CommandBus {
         live();
         this.require(principal, 'session.command');
         await session.setPresentation(presentation, principal.id);
+      },
+      setCompactionTriggerRatio: async (ratio) => {
+        live();
+        this.require(principal, 'session.command');
+        await session.setCompactionTriggerRatio(ratio);
       },
       submit: async (text, mode) => {
         live();

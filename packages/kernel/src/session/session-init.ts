@@ -34,6 +34,7 @@ export interface BuildSessionInitArgs {
   modelInit: { models?: ModelDirectory; defaultModel?: string };
   initialEffort?: string;
   onModelChange?: SessionInit['onModelChange'];
+  onCompactionRatioChange?: SessionInit['onCompactionRatioChange'];
   pluginEvents: PluginEventRegistry;
   maxScriptCalls?: number | null;
 }
@@ -66,5 +67,6 @@ export const buildSessionInit = (args: BuildSessionInitArgs): SessionInit => ({
   mountable: args.mountRegistry, mountTools: args.mountTools, ...args.modelInit,
   ...(args.lineage.depth !== 0 ? {} : { initialEffort: args.config.initialEffort ?? args.initialEffort }),
   ...(args.onModelChange === undefined ? {} : { onModelChange: args.onModelChange }),
+  ...(args.onCompactionRatioChange === undefined ? {} : { onCompactionRatioChange: args.onCompactionRatioChange }),
   pluginEvents: args.pluginEvents, maxScriptCalls: args.maxScriptCalls,
 });

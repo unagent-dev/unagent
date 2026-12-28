@@ -43,6 +43,8 @@ export interface SessionConfig {
   defaultPresentation?: 'native' | 'code' | 'auto';
   /** Tools removed from the session's schemas and execution, from `[agent] disabled_tools`; subagents inherit it. */
   disabledTools?: readonly string[];
+  /** Auto-compaction trigger share of maxContextTokens; defaults to the compaction plugin's 0.85. */
+  compactionTriggerRatio?: number;
   /** Session-scoped plugin settings slices keyed by plugin name. */
   pluginSettings?: Record<string, unknown>;
 }

@@ -57,9 +57,12 @@ export class SessionManager {
   /** Name of the profile's model, so `/model` can mark it before the session switches. */
   private readonly defaultModel: string | undefined;
   /** Told after a session's model/effort switches, so the daemon can persist it. */
-  private readonly onModelChange: ((choice: ModelChoice, effort: string | null | undefined) => void) | undefined;
+  private readonly onModelChange:
+    | ((choice: ModelChoice, effort: string | null | undefined, contextWindow: number) => void)
+    | undefined;
   /** Persisted [selected_model].reasoning_effort adopted by top-level sessions before their own switch. */
   private readonly initialEffort: string | undefined;
+  private readonly onCompactionRatioChange?: (ratio: number) => void;
   /** Shadows process-level services per session from its resolved config and ephemeral host options. */
   private readonly provideSessionServices: ((scope: Scope, config: SessionConfig, host?: SessionHostOptions, context?: { log: EventLog }) => void | Promise<void>) | undefined;
   /** Builds a fresh per-session model directory from the resolved config. */
@@ -79,21 +82,20 @@ export class SessionManager {
   constructor(
     profile: Scope, config: SessionConfigResolver, events: PluginEventRegistry, teamTools: ReadonlySet<string>, catalog: PreparedCatalog,
     mounts: { registry: MountRegistry; tools: ReadonlySet<string> }, models?: ModelDirectory, defaultModel?: string, now: () => number = Date.now,
-    onModelChange?: (choice: ModelChoice, effort: string | null | undefined) => void,
+    onModelChange?: (choice: ModelChoice, effort: string | null | undefined, contextWindow: number) => void,
     initialEffort?: string,
     provideSessionServices?: (scope: Scope, config: SessionConfig, host?: SessionHostOptions, context?: { log: EventLog }) => void | Promise<void>,
     resolveSessionModels?: (args: { scope: Scope; config: SessionConfig; isNew: boolean }) => SessionModelResolution | undefined | Promise<SessionModelResolution | undefined>,
     resolveSessionCatalog?: (args: { scope: Scope; config: SessionConfig }) => PreparedCatalog | undefined | Promise<PreparedCatalog | undefined>,
     catalogToolsForView?: (view: AgentCatalogView) => ToolDefinition[],
     extraBaseToolNames?: () => readonly string[],
-    backgroundTaskMaxPerSession?: number,
+    backgroundTaskMaxPerSession?: number, onCompactionRatioChange?: (ratio: number) => void,
   ) {
     this.mounts = mounts;
     this.models = models;
     this.defaultModel = defaultModel;
     this.onModelChange = onModelChange;
-    this.initialEffort = initialEffort;
-    this.provideSessionServices = provideSessionServices;
+    this.initialEffort = initialEffort; this.onCompactionRatioChange = onCompactionRatioChange; this.provideSessionServices = provideSessionServices;
     this.resolveSessionModels = resolveSessionModels;
     this.resolveSessionCatalog = resolveSessionCatalog;
     this.catalogToolsForView = catalogToolsForView;
@@ -364,7 +366,7 @@ export class SessionManager {
       spawnRisk: (args) => sessionCatalog.spawnRisk(args),
       spawnHandle: (callId, signal, args) => this.tree.handle(session, callId, signal, args),
       mountRegistry: this.mounts.registry, mountTools: this.mounts.tools, modelInit,
-      initialEffort: this.initialEffort, onModelChange: this.onModelChange,
+      initialEffort: this.initialEffort, onModelChange: this.onModelChange, onCompactionRatioChange: this.onCompactionRatioChange,
       pluginEvents: this.events, maxScriptCalls: config.maxScriptCalls,
     }));
     this.live.set(id, session);

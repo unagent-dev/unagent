@@ -102,7 +102,25 @@ fn notification_label(input: &Value) -> String {
 }
 
 fn delivered_notification(label: &str, text: &str) -> Vec<Row> {
-    plain_rows(format!("◆ {label} · delivered\n{text}"), Tone::Notification)
+    let header = format!("◆ {label} · delivered");
+    let content = format!("{header}\n{text}");
+    let block_id = format!("notification-{:016x}", fnv1a64(content.as_bytes()));
+    vec![Row {
+        text: content,
+        tone: Tone::Notification,
+        kind: RowKind::Notification,
+        block_id: Some(block_id),
+        duration_ms: None,
+    }]
+}
+
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
 }
 
 impl PendingInput {
@@ -163,6 +181,8 @@ pub enum RowKind {
         tokens: Option<u64>,
     },
     Tool,
+    /// A background-task notification with a purple header and collapsible body.
+    Notification,
 }
 
 #[derive(Debug, Clone)]
@@ -172,6 +192,16 @@ pub struct Row {
     pub kind: RowKind,
     pub block_id: Option<String>,
     pub duration_ms: Option<u128>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MenuForm {
+    pub model: String,
+    pub effort: String,
+    pub context_window: String,
+    pub ratio: String,
+    pub active: usize,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -654,6 +684,7 @@ pub struct App {
     pub model_provider: Option<String>,
     pub reasoning: Option<String>,
     pub context_limit: Option<u64>,
+    pub compaction_ratio: Option<f64>,
     pub approval_mode: Option<String>,
     pub presentation: Option<String>,
     pub requests: u64,
@@ -723,6 +754,8 @@ pub struct App {
     pub allow_all_confirm_selection: usize,
     pub command_input_waiters: Vec<u64>,
     pub command_menu: Option<Value>,
+    pub menu_form: Option<MenuForm>,
+    pub menu_form_cursor: Option<(u16, u16)>,
     pub menu_index: usize,
     pub menu_filter: String,
     /// Next instant at which a live menu should request its active tab again.
@@ -746,7 +779,7 @@ pub struct App {
     /// Master-detail focus: false = agent list, true = right task list.
     pub agent_detail_focus: bool,
     pub agent_detail_task: usize,
-    /// Independent right-side task tree panel.
+    /// Independent centered task tree overlay.
     pub task_view_open: bool,
     pub task_view_selection: usize,
     pub task_view_scroll: usize,
@@ -820,6 +853,7 @@ impl App {
             model_provider: None,
             reasoning: None,
             context_limit: None,
+            compaction_ratio: None,
             approval_mode: None,
             presentation: None,
             requests: 0,
@@ -893,6 +927,8 @@ impl App {
             allow_all_confirm_selection: 0,
             command_input_waiters: Vec::new(),
             command_menu: None,
+            menu_form: None,
+            menu_form_cursor: None,
             menu_index: 0,
             menu_filter: String::new(),
             menu_live_deadline: None,
@@ -1217,6 +1253,7 @@ impl App {
                 .get("contextLimit")
                 .and_then(Value::as_u64)
                 .or_else(|| info.get("contextWindow").and_then(Value::as_u64));
+            self.compaction_ratio = info.get("compactionTriggerRatio").and_then(Value::as_f64);
             self.approval_mode = info
                 .get("approval")
                 .and_then(|approval| approval.get("mode"))
@@ -2176,17 +2213,8 @@ impl App {
         self.panel_agents().len()
     }
 
-    pub fn has_panel_items(&self) -> bool {
+    pub fn has_agent_panel(&self) -> bool {
         !self.agents.is_empty()
-            || self
-                .background_tasks
-                .iter()
-                .any(|task| task.status == BackgroundTaskStatus::Running)
-            || self.process_tasks.iter().any(ProcessTask::is_running)
-            || self
-                .agent_process_tasks
-                .values()
-                .any(|tasks| tasks.iter().any(ProcessTask::is_running))
     }
 
     pub fn has_running_tasks(&self) -> bool {
@@ -2198,6 +2226,34 @@ impl App {
                 .agent_process_tasks
                 .values()
                 .any(|tasks| tasks.iter().any(ProcessTask::is_running))
+    }
+
+    /// Running tasks started by the root `main` session: local shell/process
+    /// tasks plus detached background agent runs. Tasks owned by a nested
+    /// agent stay in that agent's task group and do not force the bottom agent
+    /// panel open.
+    pub fn main_running_tasks(&self) -> Vec<DetailTaskRow> {
+        let mut tasks: Vec<DetailTaskRow> = self
+            .process_tasks_for(&self.session_id)
+            .into_iter()
+            .filter(ProcessTask::is_running)
+            .map(DetailTaskRow::Process)
+            .collect();
+        tasks.extend(
+            self.background_tasks
+                .iter()
+                .filter(|task| {
+                    task.status == BackgroundTaskStatus::Running
+                        && task.parent_session_id == self.session_id
+                })
+                .cloned()
+                .map(DetailTaskRow::Agent),
+        );
+        tasks.sort_by_key(|row| match row {
+            DetailTaskRow::Agent(task) => task.started_at,
+            DetailTaskRow::Process(task) => task.started_at,
+        });
+        tasks
     }
 
     /// Tasks owned by an agent session: its own detached run plus runs it spawned.
@@ -2623,6 +2679,10 @@ impl App {
     }
 
     fn clamp_agent_selection(&mut self) {
+        if self.agents.is_empty() {
+            self.agent_picker_open = false;
+            self.agent_detail_focus = false;
+        }
         let count = self.panel_count();
         self.agent_picker_index = self.agent_picker_index.min(count);
         let max_offset = count.saturating_sub(AGENT_PANEL_WINDOW);
@@ -3555,7 +3615,7 @@ impl App {
     }
 
     pub fn open_agent_picker(&mut self) {
-        if !self.has_panel_items() {
+        if !self.has_agent_panel() {
             return;
         }
         if self.panel_count() == 0 && !self.agents.is_empty() {
@@ -4486,6 +4546,56 @@ impl App {
         }
     }
 
+    fn open_menu_form(&mut self, model: String, effort: String) {
+        self.menu_form = Some(MenuForm {
+            model,
+            effort,
+            context_window: self
+                .context_limit
+                .map(format_context_window_compact)
+                .unwrap_or_default(),
+            ratio: self.compaction_ratio.map(|ratio| ratio.to_string()).unwrap_or_else(|| "0.85".to_string()),
+            active: 0,
+            error: None,
+        });
+    }
+
+    pub fn cancel_menu_form(&mut self) {
+        self.menu_form = None;
+        self.menu_form_cursor = None;
+    }
+
+    pub fn submit_menu_form(&mut self) {
+        let Some(form) = self.menu_form.clone() else {
+            return;
+        };
+        let Some(context_window) = parse_context_window_input(form.context_window.trim()) else {
+            self.menu_form = Some(MenuForm {
+                error: Some("context window: use an integer >= 1000, e.g. 200k or 1M".into()),
+                ..form
+            });
+            return;
+        };
+        let Some(ratio) = parse_ratio_input(form.ratio.trim()) else {
+            self.menu_form = Some(MenuForm {
+                error: Some("compaction ratio: must be between 0 and 1, e.g. 0.6".into()),
+                ..form
+            });
+            return;
+        };
+        self.compaction_ratio = Some(ratio);
+        self.menu_form = None;
+        self.menu_form_cursor = None;
+        self.command_menu = None;
+        self.menu_live_deadline = None;
+        self.menu_filter.clear();
+        self.run_command_silent(&format!(
+            "model {} {} {}",
+            form.model, form.effort, context_window
+        ));
+        self.run_command_silent(&format!("compaction-ratio {ratio}"));
+    }
+
     pub fn run_selected_menu_item(&mut self) {
         let items = self.filtered_menu_items();
         if items.is_empty() {
@@ -4498,6 +4608,13 @@ impl App {
         };
         if let Some(command) = item.get("command").and_then(Value::as_str) {
             let command = command.to_string();
+            if let Some(rest) = command.strip_prefix("tui:form ") {
+                let mut parts = rest.split_whitespace();
+                let model = parts.next().unwrap_or("").to_string();
+                let effort = parts.next().unwrap_or("default").to_string();
+                self.open_menu_form(model, effort);
+                return;
+            }
             self.command_menu = None;
             self.menu_live_deadline = None;
             self.menu_filter.clear();
@@ -4527,6 +4644,35 @@ fn parse_plan_steps(value: &Value) -> Option<Vec<PlanStep>> {
             Some(PlanStep { text, status })
         })
         .collect()
+}
+
+fn format_context_window_compact(tokens: u64) -> String {
+    if tokens >= 1_000_000 && tokens.is_multiple_of(1_000_000) {
+        format!("{}M", tokens / 1_000_000)
+    } else if tokens >= 1_000 && tokens.is_multiple_of(1_000) {
+        format!("{}k", tokens / 1_000)
+    } else {
+        tokens.to_string()
+    }
+}
+
+fn parse_context_window_input(input: &str) -> Option<u64> {
+    let value = input.trim().to_ascii_lowercase();
+    let (number, multiplier) = if let Some(prefix) = value.strip_suffix('k') {
+        (prefix, 1_000.0)
+    } else if let Some(prefix) = value.strip_suffix('m') {
+        (prefix, 1_000_000.0)
+    } else {
+        (value.as_str(), 1.0)
+    };
+    let amount: f64 = number.parse().ok()?;
+    let tokens = (amount * multiplier).round() as u64;
+    (tokens >= 1_000).then_some(tokens)
+}
+
+fn parse_ratio_input(input: &str) -> Option<f64> {
+    let ratio: f64 = input.trim().parse().ok()?;
+    (0.0..=1.0).contains(&ratio).then_some(ratio)
 }
 
 /// Extracts the human-readable reason from an ApprovalGuard JSON object.
@@ -6049,9 +6195,11 @@ mod tasks_tests {
     }
 
     #[test]
-    fn panel_is_visible_for_process_tasks_even_without_agents() {
+    fn agent_panel_stays_hidden_for_main_tasks_without_agents() {
         let mut app = test_app();
-        assert!(!app.has_panel_items());
+        app.session_id = "root".to_string();
+        assert!(!app.has_agent_panel());
+        assert!(app.main_running_tasks().is_empty());
 
         app.process_tasks.push(ProcessTask {
             id: "shell:bg1".to_string(),
@@ -6064,11 +6212,39 @@ mod tasks_tests {
             log_path: None,
             orphaned: false,
         });
-        assert!(app.has_panel_items());
+        app.background_tasks.push(BackgroundTask {
+            id: "bg-main".to_string(),
+            name: "scout".to_string(),
+            parent_session_id: "root".to_string(),
+            child_session_id: "child-main".to_string(),
+            status: BackgroundTaskStatus::Running,
+            started_at: 2,
+            finished_at: None,
+            has_result: false,
+        });
+        app.background_tasks.push(BackgroundTask {
+            id: "bg-nested".to_string(),
+            name: "nested".to_string(),
+            parent_session_id: "child-1".to_string(),
+            child_session_id: "child-nested".to_string(),
+            status: BackgroundTaskStatus::Running,
+            started_at: 3,
+            finished_at: None,
+            has_result: false,
+        });
+
+        assert!(!app.has_agent_panel());
+        let main_tasks = app.main_running_tasks();
+        assert_eq!(main_tasks.len(), 2);
+        assert!(main_tasks.iter().any(|row| row.id() == "shell:bg1"));
+        assert!(main_tasks.iter().any(|row| row.id() == "bg-main"));
+        assert!(!main_tasks.iter().any(|row| row.id() == "bg-nested"));
 
         app.process_tasks[0].status = "completed".to_string();
         app.process_tasks[0].finished_at = Some(2);
-        assert!(!app.has_panel_items());
+        app.background_tasks[0].status = BackgroundTaskStatus::Completed;
+        assert!(!app.has_agent_panel());
+        assert!(app.main_running_tasks().is_empty());
     }
 
     #[test]
@@ -6272,6 +6448,38 @@ mod menu_live_tests {
         let writer = SharedWriter::default();
         let app = App::new("/tmp".to_string(), writer.clone(), json!({}));
         (app, writer)
+    }
+
+    #[test]
+    fn menu_form_validates_and_submits_context_and_ratio() {
+        let (mut app, writer) = app_with_writer();
+        app.context_limit = Some(200_000);
+        app.command_menu = Some(json!({
+            "items": [{ "label": "Form", "command": "tui:form p/m1 high" }]
+        }));
+        app.menu_index = 0;
+        app.run_selected_menu_item();
+        let form = app.menu_form.as_ref().expect("panel form");
+        assert_eq!(form.model, "p/m1");
+        assert_eq!(form.effort, "high");
+        assert_eq!(form.context_window, "200k");
+        assert_eq!(form.ratio, "0.85");
+        let form = app.menu_form.as_mut().expect("form");
+        form.context_window = "1M".to_string();
+        form.ratio = "0.6".to_string();
+        app.submit_menu_form();
+
+        let bytes = writer.0.lock().expect("writer");
+        let frames: Vec<Value> = bytes
+            .trim_ascii()
+            .split(|b| *b == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| serde_json::from_slice(line).unwrap())
+            .collect();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0]["params"]["args"], "p/m1 high 1000000");
+        assert_eq!(frames[1]["params"]["name"], "compaction-ratio");
+        assert_eq!(frames[1]["params"]["args"], "0.6");
     }
 
     #[test]

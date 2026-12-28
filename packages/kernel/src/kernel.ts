@@ -36,7 +36,9 @@ export interface KernelOptions {
   /** Persisted `[selected_model].reasoning_effort` adopted by fresh top-level sessions before any in-session switch. */
   initialEffort?: string;
   /** Told after a session's model/effort switches; the daemon writes it back to settings.toml. */
-  onModelChange?: (choice: ModelChoice, effort: string | null | undefined) => void;
+  onModelChange?: (choice: ModelChoice, effort: string | null | undefined, contextWindow: number) => void;
+  /** Persists a session compaction-ratio change to host settings. */
+  onCompactionRatioChange?: (ratio: number) => void;
   /**
    * Runs after a session scope forks and its composition plugins load, before
    * the session serves turns. Used to shadow process-level services (for
@@ -194,7 +196,7 @@ export const createKernel = async (options: KernelOptions): Promise<Kernel> => {
       ...(maxContextTokens === undefined ? {} : { maxContextTokens }),
     };
   };
-  const sessions = new SessionManager(profile, resolveConfig, events, teamTools, catalog, { registry: mounts, tools: mountTools }, models, options.selectedModel, options.now, options.onModelChange, options.initialEffort, options.provideSessionServices, options.resolveSessionModels, options.resolveSessionCatalog, catalogToolsForView, options.extraBaseToolNames, options.backgroundTaskMaxPerSession);
+  const sessions = new SessionManager(profile, resolveConfig, events, teamTools, catalog, { registry: mounts, tools: mountTools }, models, options.selectedModel, options.now, options.onModelChange, options.initialEffort, options.provideSessionServices, options.resolveSessionModels, options.resolveSessionCatalog, catalogToolsForView, options.extraBaseToolNames, options.backgroundTaskMaxPerSession, options.onCompactionRatioChange);
   return {
     root,
     profile,

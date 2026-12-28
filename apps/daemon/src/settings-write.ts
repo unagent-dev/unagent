@@ -24,7 +24,7 @@ const quote = (value: string): string => `"${value.replace(/\\/g, '\\\\').replac
 const HEADER_LINE = '[selected_model]';
 
 /** The managed keys of [selected_model]; everything else is left untouched. */
-const MANAGED_KEYS = ['name', 'provider', 'model', 'reasoning_effort'] as const;
+const MANAGED_KEYS = ['name', 'provider', 'model', 'reasoning_effort', 'context_window', 'trigger_ratio'] as const;
 const managedKeyPattern = (key: string): RegExp => new RegExp(`^\\s*${key}\\s*=`);
 const isManagedKeyLine = (line: string): boolean => MANAGED_KEYS.some((key) => managedKeyPattern(key).test(line));
 
@@ -34,19 +34,36 @@ const isManagedKeyLine = (line: string): boolean => MANAGED_KEYS.some((key) => m
  * effort (the kernel clears its override in both cases), so neither leaves a
  * stale line.
  */
-const assignmentLines = (target: SelectedModelWrite, effort?: string | null): string[] => {
+const assignmentLines = (
+  target: SelectedModelWrite,
+  effort?: string | null,
+  contextWindow?: number,
+  triggerRatio?: number,
+): string[] => {
   const identity = 'name' in target
     ? [`name = ${quote(target.name)}`]
     : [`provider = ${quote(target.provider)}`, `model = ${quote(target.model)}`];
-  return typeof effort === 'string' && effort !== ''
-    ? [...identity, `reasoning_effort = ${quote(effort)}`]
-    : identity;
+  const effortLine = typeof effort === 'string' && effort !== ''
+    ? [`reasoning_effort = ${quote(effort)}`]
+    : [];
+  const contextLine = typeof contextWindow === 'number' && Number.isInteger(contextWindow) && contextWindow >= 1000
+    ? [`context_window = ${contextWindow}`]
+    : [];
+  const ratioLine = typeof triggerRatio === 'number' && triggerRatio >= 0 && triggerRatio <= 1
+    ? [`trigger_ratio = ${triggerRatio}`]
+    : [];
+  return [...identity, ...effortLine, ...contextLine, ...ratioLine];
 };
 
 /** The full replacement block (header + keys), used for the inline/append forms. */
-const blockLines = (target: SelectedModelWrite, effort?: string | null): string[] => [
+const blockLines = (
+  target: SelectedModelWrite,
+  effort?: string | null,
+  contextWindow?: number,
+  triggerRatio?: number,
+): string[] => [
   HEADER_LINE,
-  ...assignmentLines(target, effort),
+  ...assignmentLines(target, effort, contextWindow, triggerRatio),
 ];
 
 /**
@@ -60,20 +77,32 @@ const blockLines = (target: SelectedModelWrite, effort?: string | null): string[
  * matching the session's cleared override so a restart cannot re-pin the old
  * model's level onto the new one.
  */
-export const renderSelectedModel = (text: string, target: SelectedModelWrite, effort?: string | null): string => {
-  const next = rewrite(text, target, effort);
+export const renderSelectedModel = (
+  text: string,
+  target: SelectedModelWrite,
+  effort?: string | null,
+  contextWindow?: number,
+  triggerRatio?: number,
+): string => {
+  const next = rewrite(text, target, effort, contextWindow, triggerRatio);
   // A file that ended with a newline keeps ending with one, so the same choice is not written twice.
   return text.endsWith('\n') && !next.endsWith('\n') ? `${next}\n` : next;
 };
 
-const rewrite = (text: string, target: SelectedModelWrite, effort: string | null | undefined): string => {
+const rewrite = (
+  text: string,
+  target: SelectedModelWrite,
+  effort: string | null | undefined,
+  contextWindow: number | undefined,
+  triggerRatio: number | undefined,
+): string => {
   const lines = text.split('\n');
   const start = lines.findIndex((line) => HEADER.test(line));
   if (start >= 0) {
     let end = start + 1;
     while (end < lines.length && !NEXT_TABLE.test(lines[end] ?? '')) end += 1;
     const region = lines.slice(start + 1, end);
-    const canonical = assignmentLines(target, effort);
+    const canonical = assignmentLines(target, effort, contextWindow, triggerRatio);
     // Surgical key-level edit: replace the first managed key line with the
     // canonical key set and drop the other stale managed lines, while keeping
     // every comment, blank line and unknown key (including a trailing commented
@@ -96,16 +125,59 @@ const rewrite = (text: string, target: SelectedModelWrite, effort: string | null
   const inline = lines.findIndex((line) => INLINE.test(line));
   if (inline >= 0) {
     // The inline `selected_model = "x"` form has no block to preserve.
-    return [...lines.slice(0, inline), ...blockLines(target, effort), ...lines.slice(inline + 1)].join('\n');
+    return [...lines.slice(0, inline), ...blockLines(target, effort, contextWindow, triggerRatio), ...lines.slice(inline + 1)].join('\n');
   }
   const body = text.replace(/\s*$/, '');
-  return `${body === '' ? '' : `${body}\n\n`}${blockLines(target, effort).join('\n')}\n`;
+  return `${body === '' ? '' : `${body}\n\n`}${blockLines(target, effort, contextWindow, triggerRatio).join('\n')}\n`;
 };
 
-/** Rewrites settings.toml so the next daemon start runs the model/effort this session chose. */
-export const writeSelectedModel = async (file: string, target: SelectedModelWrite, effort?: string | null): Promise<void> => {
+/** Rewrites settings.toml so the next daemon start runs the model/effort/window this session chose. */
+export const writeSelectedModel = async (
+  file: string,
+  target: SelectedModelWrite,
+  effort?: string | null,
+  contextWindow?: number,
+  triggerRatio?: number,
+): Promise<void> => {
   const text = await readFile(file, 'utf8');
-  const next = renderSelectedModel(text, target, effort);
+  const next = renderSelectedModel(text, target, effort, contextWindow, triggerRatio);
+  if (next === text) return;
+  await atomicWrite(file, next);
+};
+
+/** Updates only `[selected_model].trigger_ratio`, preserving model identity and other keys. */
+export const renderSelectedTriggerRatio = (text: string, ratio: number): string => {
+  const lines = text.split('\n');
+  const start = lines.findIndex((line) => HEADER.test(line));
+  const assignment = `trigger_ratio = ${ratio}`;
+  if (start >= 0) {
+    let end = start + 1;
+    while (end < lines.length && !NEXT_TABLE.test(lines[end] ?? '')) end += 1;
+    let inserted = false;
+    const region = lines.slice(start + 1, end).map((line) => {
+      if (managedKeyPattern('trigger_ratio').test(line)) {
+        if (inserted) return '';
+        inserted = true;
+        return assignment;
+      }
+      return line;
+    });
+    if (!inserted) {
+      let last = region.length - 1;
+      while (last >= 0 && region[last]?.trim() === '') last -= 1;
+      region.splice(last + 1, 0, assignment);
+    }
+    const next = [...lines.slice(0, start + 1), ...region, ...lines.slice(end)].join('\n');
+    return text.endsWith('\n') && !next.endsWith('\n') ? `${next}\n` : next;
+  }
+  const body = text.replace(/\s*$/, '');
+  return `${body === '' ? '' : `${body}\n\n`}[selected_model]\n${assignment}\n`;
+};
+
+/** Persists a panel-selected compaction ratio under [selected_model]. */
+export const writeSelectedTriggerRatio = async (file: string, ratio: number): Promise<void> => {
+  const text = await readFile(file, 'utf8');
+  const next = renderSelectedTriggerRatio(text, ratio);
   if (next === text) return;
   await atomicWrite(file, next);
 };
