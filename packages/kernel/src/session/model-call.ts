@@ -1,6 +1,4 @@
 import {
-  CONTEXT_COMPACTOR_CONTRACTS,
-  HarnessError,
   PROMPT_CONTRACTS,
   asCallId,
   estimateRequestTokens,
@@ -26,19 +24,23 @@ import type { Scope } from '../host/scope.ts';
 import type { EventLog } from '../log/event-log.ts';
 import { streamWithRetry } from './model-retry.ts';
 import { newCallId } from '../ids.ts';
-import { latestObservedInput, measurePressure, type SalvageState } from './context-pressure.ts';
+import { compactorFor } from './context-limit.ts';
+import { latestObservedInput, measurePressure, readContextLimit, type ContextLimitSource, type SalvageState } from './context-pressure.ts';
 import { requireContext, resolveRequestMessages } from './context.ts';
 import { GenerationTiming, toUsage } from './model-usage.ts';
 import { renderStructuredOutputNote } from './structured-output.ts';
 import { workflowNoteFor } from '../scripts/workflow.ts';
-import { codeProjectionEnabled, isCodeDirectTool, renderCodeModeNote } from '../scripts/code-mode.ts';
 import { routeTask } from '../scripts/route.ts';
 import { historyEpoch } from './history-epoch.ts';
+import { planRequestTools } from './request-tools.ts';
+import { renderDeferredToolsNote, type ToolDeferral } from '../tools/deferral.ts';
 
 export interface ModelCallEnv {
   scope: Scope;
   cwd: string;
-  maxContextTokens: number;
+  maxContextTokens: ContextLimitSource;
+  /** The operator's `/autocompact` cap when one is in effect, named in an over-limit failure. */
+  autoCompactCap?: () => number | undefined;
   turnId: TurnId;
   events: () => readonly SessionEvent[];
   append: (draft: SessionEventDraft) => Promise<unknown>;
@@ -58,6 +60,8 @@ export interface ModelCallEnv {
   reasoningEffort?: () => string | null | undefined;
   /** Sticky tool presentation; `code` hides data-tool schemas and injects the script binding catalog. */
   presentation?: () => 'native' | 'code' | 'auto';
+  /** Deferred tool loading; absent sends every tool schema. */
+  deferral?: ToolDeferral;
   /** Workflow mode: adds the run_script guidance to the system prompt. */
   workflowMode?: () => boolean;
   /** Whether start_agent catalog collaborators are registered for this session. */
@@ -113,12 +117,13 @@ export const SERVER_SEARCH_NOTE = [
 ].join('\n');
 
 /** run_script guidance is added only in workflow mode (/workflow); by default the model just has the tool. */
-const withNote = (system: string, serverTools: readonly string[], workflowNote?: string, codeNote?: string, structuredNote?: string): string => {
+const withNote = (system: string, serverTools: readonly string[], workflowNote?: string, codeNote?: string, structuredNote?: string, deferralNote?: string): string => {
   const notes = [
     ...(serverTools.includes('web_search') ? [SERVER_SEARCH_NOTE] : []),
     ...(codeNote === undefined ? [] : [codeNote]),
     ...(workflowNote === undefined ? [] : [workflowNote]),
     ...(structuredNote === undefined ? [] : [structuredNote]),
+    ...(deferralNote === undefined ? [] : [deferralNote]),
   ];
   return [system, ...notes].filter((part) => part !== '').join('\n\n');
 };
@@ -146,27 +151,19 @@ const buildRequest = async (env: ModelCallEnv): Promise<ModelRequest> => {
   const configured = env.scope.tryGet('prompt');
   const prompt = configured === undefined ? undefined : requireContract('prompt', configured, PROMPT_CONTRACTS, ['build'], '');
   const allToolDefinitions = env.scope.get('tools').list();
-  // Without the run_script bridge (runner-less profile or a narrowed child
-  // that was not bridged), keep direct schemas so the model is never left
-  // with no usable data tools under code/auto routing.
-  const codePresentation = codeProjectionEnabled(resolveCodePresentation(env), allToolDefinitions.map((tool) => tool.name));
-  const directDefinitions = codePresentation ? allToolDefinitions.filter((tool) => isCodeDirectTool(tool.name)) : allToolDefinitions;
-  const sdkDefinitions = codePresentation ? allToolDefinitions.filter((tool) => !isCodeDirectTool(tool.name)) : [];
-  const tools = directDefinitions.map(({ name, description, input }) => ({ name, description, input }));
-  // Shadow provider-run tools from the full registry even when their schemas move into the script SDK.
-  const serverTools = allowedServerTools(env, allToolDefinitions.map((tool) => tool.name));
+  // With deferred loading a request carries only the always-loaded tools and
+  // the ones tool_search loaded so far; the deferred rest is named in a prompt note.
+  const plan = planRequestTools(allToolDefinitions, env.deferral, resolveCodePresentation(env), allowedServerTools(env, allToolDefinitions.map((tool) => tool.name)));
+  const { visible, deferred, tools, serverTools, codeNote } = plan;
   const effort = env.reasoningEffort?.();
-  const codeNote = codePresentation
-    ? renderCodeModeNote(sdkDefinitions.map(({ name, description, input }) => ({ name, description, input })))
-    : undefined;
   const workflowNote =
-    env.workflowMode?.() === true && allToolDefinitions.some((tool) => tool.name === 'run_script')
+    env.workflowMode?.() === true && visible.some((tool) => tool.name === 'run_script')
       ? workflowNoteFor(env.collaborativeAgents?.() === true)
       : undefined;
   const structuredNote = renderStructuredOutputNote(env.outputSchema);
   const baseSystem =
-    prompt === undefined ? '' : await prompt.build(env.cwd, { toolNames: allToolDefinitions.map((tool) => tool.name) });
-  const system = withNote(await withSections(env, baseSystem), serverTools, workflowNote, codeNote, structuredNote);
+    prompt === undefined ? '' : await prompt.build(env.cwd, { toolNames: visible.map((tool) => tool.name) });
+  const system = withNote(await withSections(env, baseSystem), serverTools, workflowNote, codeNote, structuredNote, renderDeferredToolsNote(deferred));
   return {
     system,
     sessionId: env.log.sessionId,
@@ -223,16 +220,7 @@ const stream = async (env: ModelCallEnv, request: ModelRequest, step: number, si
 };
 
 /** Reads the optional compactor without throwing when its contract is wrong. */
-const getCompactor = (env: ModelCallEnv): ContextCompactor | undefined => {
-  const service = env.scope.tryGet('contextCompactor');
-  if (service === undefined || env.pluginEvents === undefined) return undefined;
-  // Only `salvage` is a method; `owner` is a string checked separately below.
-  const compactor = requireContract('contextCompactor', service, CONTEXT_COMPACTOR_CONTRACTS, ['salvage'], '') as ContextCompactor;
-  if (typeof compactor.owner !== 'string' || compactor.owner === '') {
-    throw new HarnessError('contract_violation', 'contextCompactor must declare its owning plugin name in `owner`');
-  }
-  return compactor;
-};
+const getCompactor = (env: ModelCallEnv): ContextCompactor | undefined => compactorFor(env.scope, env.pluginEvents);
 
 /**
  * One salvage attempt through the optional contextCompactor service. The
@@ -246,7 +234,7 @@ const trySalvage = async (env: ModelCallEnv, estimate: number, signal: AbortSign
     return await compactor.salvage({
       sessionId: env.log.sessionId,
       estimate,
-      limit: env.maxContextTokens,
+      limit: readContextLimit(env.maxContextTokens),
       events: env.events(),
       signal,
       report: (progress) => env.onCompactProgress?.(progress),
@@ -286,19 +274,22 @@ const streamWithRecovery = async (
   signal: AbortSignal,
   deps: RecoveryDeps,
 ): Promise<StepOutcome> => {
+  const limit = readContextLimit(env.maxContextTokens);
   const outcome = await streamStep(env, request, step, signal);
   if (outcome.kind !== 'message' || !isEmptyTerminal(outcome.message)) return outcome;
 
   const { state, compactor, pressure } = deps;
   if (state.settledAt === undefined && compactor !== undefined) {
     state.settledAt = estimateTokens(request);
+    state.settledLimit = limit;
     // The empty reply's own usage now records the real prompt size, so prefer it for the keep-pressure choice.
     const salvagePressure = Math.max(pressure, latestObservedInput(env.events(), compactor.owner) ?? 0);
     const salvaged = await trySalvage(env, salvagePressure, signal);
     if (salvaged) {
       const rebuilt = await buildRequest(env);
       state.settledAt = estimateTokens(rebuilt);
-      if (state.settledAt <= env.maxContextTokens) {
+      state.settledLimit = limit;
+      if (state.settledAt <= limit) {
         const retry = await streamStep(env, rebuilt, step, signal);
         if (retry.kind === 'message' && isEmptyTerminal(retry.message)) return failEmptyStep(env, step, retry.message);
         return retry;
@@ -317,6 +308,7 @@ const streamWithRecovery = async (
  * message, the partial message of an interrupted stream, or the failed attempt.
  */
 export const runModelStep = async (env: ModelCallEnv, step: number, signal: AbortSignal): Promise<StepOutcome> => {
+  const limit = readContextLimit(env.maxContextTokens);
   const { turnId } = env;
   const request = await buildRequest(env);
   const estimate = estimateTokens(request);
@@ -325,12 +317,16 @@ export const runModelStep = async (env: ModelCallEnv, step: number, signal: Abor
   const { pressure, overLimit, salvageDue } = measurePressure({ ...env, compactionTriggerRatio: env.compactionTriggerRatio?.() }, estimate, compactor, state);
   if (salvageDue) {
     state.settledAt = estimate;
+    state.settledLimit = limit;
     const salvaged = await trySalvage(env, pressure, signal);
     if (salvaged) {
       const rebuilt = await buildRequest(env);
       const rebuiltEstimate = estimateTokens(rebuilt);
+      // The cap may have been raised or cleared while the summary streamed: judge the rebuilt request by the limit in effect now.
+      const limitNow = readContextLimit(env.maxContextTokens);
       state.settledAt = rebuiltEstimate;
-      if (rebuiltEstimate > env.maxContextTokens) return failStep(env, turnId, step, rebuiltEstimate);
+      state.settledLimit = limitNow;
+      if (rebuiltEstimate > limitNow) return failStep(env, turnId, step, rebuiltEstimate);
       return streamWithRecovery(env, rebuilt, step, signal, { state, compactor, pressure });
     }
     if (overLimit) {
@@ -338,7 +334,7 @@ export const runModelStep = async (env: ModelCallEnv, step: number, signal: Abor
       // already applied a checkpoint while this salvage waited or declined.
       const rebuilt = await buildRequest(env);
       const rebuiltEstimate = estimateTokens(rebuilt);
-      if (rebuiltEstimate <= env.maxContextTokens) {
+      if (rebuiltEstimate <= readContextLimit(env.maxContextTokens)) {
         return streamWithRecovery(env, rebuilt, step, signal, { state, compactor, pressure });
       }
       return failStep(env, turnId, step, rebuiltEstimate);
@@ -350,7 +346,8 @@ export const runModelStep = async (env: ModelCallEnv, step: number, signal: Abor
 };
 
 const failStep = async (env: ModelCallEnv, turnId: TurnId, step: number, estimate: number): Promise<StepOutcome> => {
-  const error = `request is about ${estimate} tokens, above the ${env.maxContextTokens} token limit`;
+  const limit = readContextLimit(env.maxContextTokens);
+  const error = `request is about ${estimate} tokens, above the ${limit} token limit${env.autoCompactCap?.() === undefined ? '' : ' set by /autocompact; raise it with /autocompact <limit> or clear it with /autocompact off'}`;
   await env.append({ type: 'model/attempt', turnId, step, error, partialText: '' });
   return { kind: 'failed', error };
 };

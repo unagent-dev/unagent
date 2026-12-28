@@ -1,4 +1,4 @@
-import { HarnessError } from '@unagent/contracts';
+import { HarnessError, MIN_AUTO_COMPACT_TOKENS } from '@unagent/contracts';
 import { isToolName } from '@unagent/kernel';
 
 /** `[agent]` numeric and presentation limits validated from settings.toml. */
@@ -13,6 +13,12 @@ export interface AgentLimitsSettings {
   defaultPresentation?: 'native' | 'code' | 'auto';
   /** `[agent] disabled_tools`: tools left out of the model's schemas and of execution. */
   disabledTools?: string[];
+  /** `[agent] defer_tools`: false turns deferred tool loading off; absent means on. */
+  deferTools?: boolean;
+  /** `[agent] always_loaded_tools`: tool names kept in every request on top of the core set while tools are deferred. */
+  alwaysLoadedTools?: string[];
+  /** `[agent] auto_compact`: context limit every session auto-compacts at (set with `/autocompact`); absent means the model's window. */
+  autoCompactTokens?: number;
 }
 
 const fail = (file: string, message: string): never => {
@@ -68,6 +74,33 @@ const readDisabledTools = (file: string, raw: unknown): string[] | undefined => 
   return [...new Set(value as string[])];
 };
 
+/** `[agent] defer_tools`: true or false; absent keeps deferred tool loading on. */
+const readDeferTools = (file: string, raw: unknown): boolean | undefined => {
+  const value: unknown = agentTable(file, raw)?.defer_tools;
+  if (value === undefined) return undefined;
+  return typeof value === 'boolean' ? value : fail(file, 'agent.defer_tools must be true or false');
+};
+
+/** `[agent] always_loaded_tools`: exact tool names, read like `disabled_tools`. */
+const readAlwaysLoadedTools = (file: string, raw: unknown): string[] | undefined => {
+  const value = agentTable(file, raw)?.always_loaded_tools;
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.some((name) => typeof name !== 'string' || !isToolName(name))) {
+    fail(file, 'agent.always_loaded_tools must be a list of exact tool names, such as ["web_fetch"]');
+  }
+  return [...new Set(value as string[])];
+};
+
+/** `[agent] auto_compact`: a whole token count; the effective limit is the smaller of it and the model's window. */
+const readAutoCompactTokens = (file: string, raw: unknown): number | undefined => {
+  const value = agentTable(file, raw)?.auto_compact;
+  if (value === undefined) return undefined;
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < MIN_AUTO_COMPACT_TOKENS) {
+    fail(file, `agent.auto_compact must be a whole number of tokens of at least ${MIN_AUTO_COMPACT_TOKENS}, such as 400000`);
+  }
+  return value as number;
+};
+
 /** Reads every `[agent]` limit; absent keys stay absent so callers can distinguish unset. */
 export const readAgentLimits = (file: string, raw: unknown): AgentLimitsSettings => {
   const maxSteps = readAgentLimit(file, raw, 'max_steps');
@@ -75,11 +108,17 @@ export const readAgentLimits = (file: string, raw: unknown): AgentLimitsSettings
   const scriptHintAfter = readHintAfter(file, raw);
   const defaultPresentation = readDefaultPresentation(file, raw);
   const disabledTools = readDisabledTools(file, raw);
+  const deferTools = readDeferTools(file, raw);
+  const alwaysLoadedTools = readAlwaysLoadedTools(file, raw);
+  const autoCompactTokens = readAutoCompactTokens(file, raw);
   return {
     ...(maxSteps === undefined ? {} : { maxSteps }),
     ...(maxScriptCalls === undefined ? {} : { maxScriptCalls }),
     ...(scriptHintAfter === undefined ? {} : { scriptHintAfter }),
     ...(defaultPresentation === undefined ? {} : { defaultPresentation }),
     ...(disabledTools === undefined ? {} : { disabledTools }),
+    ...(deferTools === undefined ? {} : { deferTools }),
+    ...(alwaysLoadedTools === undefined ? {} : { alwaysLoadedTools }),
+    ...(autoCompactTokens === undefined ? {} : { autoCompactTokens }),
   };
 };

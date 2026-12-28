@@ -44,7 +44,7 @@ Workspace naming: directory `plugins/<kebab-name>` → package `@unagent/plugin-
 
 | Plugin directory | Owns |
 | --- | --- |
-| `plugins/commands-core` | Built-in slash commands in `src/index.ts` (`exit`), `init.ts` (`/init [focus]`), `approval.ts`, `model.ts`, `code.ts` (`/code`, alias `/ptc`), `workflow.ts` (`/workflow <prompt>`). Registers via the `commands` service. |
+| `plugins/commands-core` | Built-in slash commands in `src/index.ts` (`exit`), `init.ts` (`/init [focus]`), `approval.ts`, `model.ts`, `code.ts` (`/code`, alias `/ptc`), `autocompact.ts` (`/autocompact [limit|off]`: shows or sets the global auto-compaction limit, persisted as `[agent] auto_compact`), `workflow.ts` (`/workflow <prompt>`). Registers via the `commands` service. |
 | `plugins/prompt-default` | `prompt` service; default system prompt (`src/prompt.ts`) and layered `AGENTS.md` discovery (`src/agents-files.ts`). Project file headers render via `displayAgentsPath` as cwd-relative POSIX paths (absolute worktree roots differ per managed Team and would split the prompt-cache prefix); user-level files outside the project keep absolute paths, and `AgentsFileReport.path` stays absolute. Regression: `plugins/prompt-default/test/prompt.test.ts`. |
 | `plugins/context-default` | `context` provider built on `deriveMessages` from contracts; reference default context projection. |
 | `plugins/compaction` | Provides `context` and `contextCompactor`; `/compact` (`src/index.ts`), checkpoint/project event handling (`src/project.ts`), salvage and summary. `/compact` cuts only at completed turns; automatic compaction (`planSalvage` in `src/plan.ts`) may also cut after a failed turn or between steps of the running turn, whose user input then stays verbatim after the summary. Regression: `plugins/compaction/test/mid-turn.test.ts`. A tool result over `maxToolResultChars` is projected as its start and end around a note with the omitted range and an id (`projectResult`; the id is the event seq, since providers may reuse call ids); the `read_output` tool (`src/read-output.ts`) pages or searches the whole text through `ExecContext.readResult`. Regression: `plugins/compaction/test/read-output.test.ts`. |
@@ -128,6 +128,6 @@ Update this index when:
 - `PluginDefinition`, `PluginContext`, `Services`, hook stages or config helpers change in `packages/contracts/src/plugin.ts`;
 - the activation/disposal behavior in `packages/kernel/src/host/plugin-host.ts` changes;
 - the plugin dependency rules in `scripts/check-deps.ts` or `rslint.config.ts` change;
-- core slash commands (`/init`, `/code`, `/workflow`, `/model`, `/approval`) are added or renamed;
+- core slash commands (`/init`, `/code`, `/workflow`, `/model`, `/approval`, `/autocompact`) are added or renamed;
 - `SKILL.md` loading/confinement, skill discovery roots (`project:`/`user:`/`<pkg>:`), `/create-skill`, or package/MCP ownership in `plugins/packages-local` changes;
 - plugin test locations, testkit helpers or conformance entry points move.

@@ -1,4 +1,4 @@
-import type { ApprovalPolicyConfig } from '@unagent/contracts';
+import type { ApprovalPolicyConfig, ToolDeferralConfig } from '@unagent/contracts';
 
 /**
  * Runtime limits resolved when a session is created and captured in its
@@ -45,6 +45,15 @@ export interface SessionConfig {
   disabledTools?: readonly string[];
   /** Auto-compaction trigger share of maxContextTokens; defaults to the compaction plugin's 0.85. */
   compactionTriggerRatio?: number;
+  /** Deferred tool loading from `[agent] defer_tools` and `[agent] always_loaded_tools`; subagents inherit it. */
+  toolDeferral?: ToolDeferralConfig | null;
+  /**
+   * Operator cap on the context limit from `[agent] auto_compact` (set with
+   * `/autocompact`); the effective limit is the smaller of it and the current
+   * model's context window. Absent when unset. A global setting rather than a
+   * per-session snapshot: resume and `/autocompact` apply the current value.
+   */
+  autoCompactTokens?: number;
   /** Session-scoped plugin settings slices keyed by plugin name. */
   pluginSettings?: Record<string, unknown>;
 }

@@ -1,6 +1,4 @@
-import { HarnessError, SESSION_FORMAT_VERSION, WORKSPACE_CONTRACTS, type AgentCatalogView, type AgentKind, type AgentProfileSpec, type CallId, type ModelChoice, type ModelDirectory, type SessionHostOptions, type SessionId, type SessionRuntimeConfig, type ToolDefinition, type ToolRegistry } from '@unagent/contracts';
-import { requireContract } from '../host/contracts.ts';
-import { loadPlugins } from '../host/plugin-host.ts';
+import { HarnessError, MIN_AUTO_COMPACT_TOKENS, SESSION_FORMAT_VERSION, type CallId, type SessionHostOptions, type SessionId, type SessionRuntimeConfig } from '@unagent/contracts';
 import { checkLoggedPluginEvents, runPluginRecovery } from '../host/plugin-events.ts';
 import type { PluginEventRegistry } from '../host/profile-check.ts';
 import type { Scope } from '../host/scope.ts';
@@ -8,16 +6,20 @@ import { newSessionId } from '../ids.ts';
 import { EventLog } from '../log/event-log.ts';
 import { upgradeLog } from '../log/format.ts';
 import { recoverLog, type RecoveryResult } from './recovery.ts';
-import { Session, type SessionConfig } from './session.ts';
-import { buildSessionInit } from './session-init.ts';
-import { denyFilteredToolRegistry, filteredToolRegistry, layeredToolRegistry } from '../tools/registry.ts';
-import { layeredCommandRegistry } from '../commands/registry.ts';
-import { runWaterfall } from '../host/hooks.ts';
-import type { SessionModelResolution } from './directory.ts';
-import type { Composition, PreparedCatalog } from './catalog.ts';
-import { disabledToolsFor, withHostApproval, withHostPluginSettings, withRole, withSystemPrompt, workspaceOpenOptions } from './prompt.ts';
 import { AgentTree, type ChildPlan } from './agent-tree.ts';
-import type { MountRegistry } from '../mounts/registry.ts';
+import type { Composition, PreparedCatalog } from './catalog.ts';
+import { AutoCompactControl } from './context-limit.ts';
+import type { Session, SessionConfig } from './session.ts';
+import type { Lineage } from './session-init.ts';
+import { SessionStarter, type SessionStarterOptions } from './session-starter.ts';
+
+/** A cap the kernel accepts: what the command and the settings reader also allow. */
+const validAutoCompactTokens = (tokens: number): number => {
+  if (!Number.isSafeInteger(tokens) || tokens < MIN_AUTO_COMPACT_TOKENS) {
+    throw new HarnessError('config_invalid', `the auto-compaction limit must be a whole number of tokens of at least ${MIN_AUTO_COMPACT_TOKENS}, got ${tokens}`);
+  }
+  return tokens;
+};
 
 export interface CreateSessionOptions {
   cwd: string;
@@ -28,87 +30,58 @@ export interface CreateSessionOptions {
 /** Kernel-wide defaults, or a resolver that may reload operator settings for each new session. */
 export type SessionConfigResolver = SessionConfig | (() => SessionConfig | Promise<SessionConfig>);
 
-/** Child-session facts from session/created; absent for top-level sessions. */
-interface Lineage {
-  parent?: { sessionId: SessionId; callId: CallId };
-  name?: string;
-  depth: number;
-  tools?: string[];
-  kind?: AgentKind;
-  background?: boolean;
-  /** Catalog entries it runs with, resolved: its launcher's for a subagent, its own for an agent; null is the default profile. */
-  composition?: Composition | null;
-  /** Root session for team-scoped runtime grants. */
-  rootId?: SessionId;
-  /** Every tool its launcher runs without, from settings and host options. */
-  disabledTools?: readonly string[];
+/**
+ * What the session manager needs for as long as the kernel runs: the
+ * dependencies of starting a session, plus how a new session's config is
+ * resolved and the two inputs of the agent tree it does not start sessions for.
+ */
+export interface SessionManagerOptions extends Omit<SessionStarterOptions, 'autoCompact' | 'grants' | 'spawnHandle'> {
+  config: SessionConfigResolver;
+  /** Told first when `/autocompact` sets or clears the cap; the daemon writes it back to settings.toml. */
+  onAutoCompactChange?: (tokens: number | null) => void | Promise<void>;
+  /** Extra tool names from composition-root session contributions (e.g. per-session memory tools). */
+  extraBaseToolNames?: () => readonly string[];
+  /** Most agents one session may have running at once. */
+  backgroundTaskMaxPerSession?: number;
 }
 
+/**
+ * The registry of live sessions: which ones are open, how a new one or a
+ * resumed one is opened and recorded, and how they are closed. Building a
+ * session's scope and services is {@link SessionStarter}'s part; the tree of
+ * who started whom is {@link AgentTree}'s.
+ */
 export class SessionManager {
   private readonly profile: Scope;
+  private readonly events: PluginEventRegistry;
+  private readonly catalog: PreparedCatalog;
   private readonly config: SessionConfigResolver;
   private readonly now: () => number;
-  private readonly events: PluginEventRegistry;
-  private readonly teamTools: ReadonlySet<string>;
-  private readonly catalog: PreparedCatalog;
-  private readonly mounts: { registry: MountRegistry; tools: ReadonlySet<string> };
-  /** Every model a session may switch to; absent when the profile only ever runs one. */
-  private readonly models: ModelDirectory | undefined;
-  /** Name of the profile's model, so `/model` can mark it before the session switches. */
-  private readonly defaultModel: string | undefined;
-  /** Told after a session's model/effort switches, so the daemon can persist it. */
-  private readonly onModelChange:
-    | ((choice: ModelChoice, effort: string | null | undefined, contextWindow: number) => void)
-    | undefined;
-  /** Persisted [selected_model].reasoning_effort adopted by top-level sessions before their own switch. */
-  private readonly initialEffort: string | undefined;
-  private readonly onCompactionRatioChange?: (ratio: number) => void;
-  /** Shadows process-level services per session from its resolved config and ephemeral host options. */
-  private readonly provideSessionServices: ((scope: Scope, config: SessionConfig, host?: SessionHostOptions, context?: { log: EventLog }) => void | Promise<void>) | undefined;
-  /** Builds a fresh per-session model directory from the resolved config. */
-  private readonly resolveSessionModels: ((args: { scope: Scope; config: SessionConfig; isNew: boolean }) => SessionModelResolution | undefined | Promise<SessionModelResolution | undefined>) | undefined;
-  /** Resolves a fresh subagent catalog for a session. */
-  private readonly resolveSessionCatalog: ((args: { scope: Scope; config: SessionConfig }) => PreparedCatalog | undefined | Promise<PreparedCatalog | undefined>) | undefined;
-  /** Builds catalog-dependent tool definitions for a session view (plugin split). */
-  private readonly catalogToolsForView: ((view: AgentCatalogView) => ToolDefinition[]) | undefined;
-  /** Extra tool names from composition-root session contributions (e.g. per-session memory tools). */
-  private readonly extraBaseToolNames: (() => readonly string[]) | undefined;
+  private readonly starter: SessionStarter;
+  /** The `/autocompact` cap set in this process; it replaces the resolver's value for every session, resumed or new. */
+  private readonly autoCompact: AutoCompactControl;
+  /** `/autocompact` calls in flight, applied one after another. */
+  private capEdits: Promise<void> = Promise.resolve();
+  /** Persists a `/autocompact` change before it is applied; absent without a settings file. */
+  private readonly onAutoCompactChange: ((tokens: number | null) => void | Promise<void>) | undefined;
   /** Open subagents of live sessions. */
   readonly tree: AgentTree;
   protected readonly live = new Map<SessionId, Session>();
   /** What each live session was composed from and the tools it runs without; the agents it starts inherit both. */
   private readonly origins = new Map<SessionId, { composition: Composition | null; disabledTools: readonly string[] }>();
 
-  constructor(
-    profile: Scope, config: SessionConfigResolver, events: PluginEventRegistry, teamTools: ReadonlySet<string>, catalog: PreparedCatalog,
-    mounts: { registry: MountRegistry; tools: ReadonlySet<string> }, models?: ModelDirectory, defaultModel?: string, now: () => number = Date.now,
-    onModelChange?: (choice: ModelChoice, effort: string | null | undefined, contextWindow: number) => void,
-    initialEffort?: string,
-    provideSessionServices?: (scope: Scope, config: SessionConfig, host?: SessionHostOptions, context?: { log: EventLog }) => void | Promise<void>,
-    resolveSessionModels?: (args: { scope: Scope; config: SessionConfig; isNew: boolean }) => SessionModelResolution | undefined | Promise<SessionModelResolution | undefined>,
-    resolveSessionCatalog?: (args: { scope: Scope; config: SessionConfig }) => PreparedCatalog | undefined | Promise<PreparedCatalog | undefined>,
-    catalogToolsForView?: (view: AgentCatalogView) => ToolDefinition[],
-    extraBaseToolNames?: () => readonly string[],
-    backgroundTaskMaxPerSession?: number, onCompactionRatioChange?: (ratio: number) => void,
-  ) {
-    this.mounts = mounts;
-    this.models = models;
-    this.defaultModel = defaultModel;
-    this.onModelChange = onModelChange;
-    this.initialEffort = initialEffort; this.onCompactionRatioChange = onCompactionRatioChange; this.provideSessionServices = provideSessionServices;
-    this.resolveSessionModels = resolveSessionModels;
-    this.resolveSessionCatalog = resolveSessionCatalog;
-    this.catalogToolsForView = catalogToolsForView;
-    this.extraBaseToolNames = extraBaseToolNames;
-    this.profile = profile;
+  constructor(options: SessionManagerOptions) {
+    const { config, extraBaseToolNames, backgroundTaskMaxPerSession, onAutoCompactChange, ...starterOptions } = options;
+    this.profile = options.profile;
+    this.events = options.events;
+    this.catalog = options.catalog;
     this.config = config;
-    this.events = events;
-    this.teamTools = teamTools;
-    this.catalog = catalog;
-    this.now = now;
+    this.now = options.now ?? Date.now;
+    this.onAutoCompactChange = onAutoCompactChange;
+    this.autoCompact = new AutoCompactControl(() => this.live.values());
     this.tree = new AgentTree({
       openChild: (parent, callId, plan) => this.openChild(parent, callId, plan),
-      catalog,
+      catalog: options.catalog,
       compositionOf: (id) => this.origins.get(id)?.composition ?? null,
       disabledToolsOf: (id) => this.origins.get(id)?.disabledTools ?? [],
       now: this.now,
@@ -126,9 +99,16 @@ export class SessionManager {
           }
         }
         // Composition-root session tool contributions (e.g. per-session memory).
-        names.push(...this.extraBaseToolNames?.() ?? []);
+        names.push(...extraBaseToolNames?.() ?? []);
         return names;
       },
+    });
+    // The tree exists first: a session it spawns runs through it, so the starter takes its two hooks directly.
+    this.starter = new SessionStarter({
+      ...starterOptions,
+      autoCompact: this.autoCompact,
+      grants: this.tree.grants,
+      spawnHandle: (session, callId, signal, args) => this.tree.handle(session, callId, signal, args),
     });
   }
 
@@ -139,8 +119,13 @@ export class SessionManager {
   /** Creates and starts a child session for a subagent call. See .agents/domains/kernel-runtime/index.md (agent tree). */
   private async openChild(parent: Session, callId: CallId, plan: ChildPlan): Promise<Session> {
     // A child starts from the parent's live presentation (settings default or a
-    // logged /code choice), not the stale creation-time snapshot.
-    const inheritedConfig = { ...parent.runtimeConfig, defaultPresentation: parent.presentation() };
+    // logged /code choice), not the stale creation-time snapshot. The cap is
+    // written out even when cleared, so it replaces the snapshot's value.
+    const inheritedConfig = {
+      ...parent.runtimeConfig,
+      defaultPresentation: parent.presentation(),
+      autoCompactTokens: this.autoCompact.currentCap(),
+    };
     const child = await this.open(plan.cwd, plan.kind, {
       parent: { sessionId: parent.id, callId }, name: plan.name, depth: plan.depth, tools: plan.tools, kind: plan.kind, background: plan.background, composition: plan.composition,
       rootId: this.tree.rootOf(parent.id),
@@ -155,7 +140,10 @@ export class SessionManager {
   /** Resolves current operator defaults and clones them so one session's object can never mutate another's. */
   private async resolveConfig(snapshot?: SessionRuntimeConfig): Promise<SessionConfig> {
     const defaults = typeof this.config === 'function' ? await this.config() : this.config;
-    return { ...defaults, ...(snapshot ?? {}) };
+    this.autoCompact.configure(defaults.autoCompactTokens);
+    // The `/autocompact` cap is a global operator setting, not per-session state: the value in effect
+    // now replaces what the snapshot recorded when the session was created, including when it is cleared.
+    return { ...defaults, ...(snapshot ?? {}), autoCompactTokens: this.autoCompact.currentCap() };
   }
 
   private async open(cwd: string, profile: string, lineage: Lineage, inheritedConfig?: SessionConfig, host?: SessionHostOptions): Promise<Session> {
@@ -180,17 +168,6 @@ export class SessionManager {
     return session;
   }
 
-  get(id: SessionId): Session | undefined {
-    const session = this.live.get(id);
-    return session?.state === 'closed' ? undefined : session;
-  }
-
-  require(id: SessionId): Session {
-    const session = this.get(id);
-    if (session === undefined) throw new HarnessError('session_not_found', `session ${id} is not loaded`);
-    return session;
-  }
-
   /**
    * Loads a session from the store and closes anything a crash left open
    * (recovery boundary; see .agents/domains/kernel-runtime/index.md). A session
@@ -212,7 +189,7 @@ export class SessionManager {
       ...(created.tools === undefined ? {} : { tools: created.tools }),
       ...(created.name === undefined ? {} : { name: created.name }),
       ...(created.kind === undefined ? {} : { kind: created.kind }),
-      composition: this.recompose(id, created.composition),
+      composition: this.catalog.resolveLogged(id, created.composition),
     }, config, host);
     this.tree.backgroundTasks.hydrate(id, stored.events);
     const recovery = await recoverLog(log, stored.droppedBytes);
@@ -229,18 +206,49 @@ export class SessionManager {
       await session.close();
       throw error;
     }
+    // A resumed session may sit above a cap lowered while it was closed: compact it now rather than at its next request.
+    if (session.contextLimit.cap !== undefined) void session.contextLimit.compactIfOverLimit().catch(() => undefined);
     if (recovery.requeued.length > 0) session.enqueue(recovery.requeued);
     return { session, recovery };
   }
 
-  /** Rebuilds a subagent's composition from its log; refuses when the catalog no longer has its entries, instead of silently running it on another model. */
-  private recompose(id: SessionId, spec: AgentProfileSpec | undefined): Composition | null {
-    if (spec === undefined) return null;
-    try {
-      return this.catalog.resolve(spec);
-    } catch (error) {
-      throw new HarnessError('config_invalid', `session ${id} was composed from catalog entries that are gone: ${error instanceof Error ? error.message : String(error)}`);
-    }
+  /** Starts a session through the starter and records where it came from. */
+  private async start(id: SessionId, log: EventLog, cwd: string, lineage: Lineage, config: SessionConfig, host?: SessionHostOptions): Promise<Session> {
+    const { session, composition, disabledTools } = await this.starter.start({ id, log, cwd, lineage, config, host });
+    this.live.set(id, session);
+    this.origins.set(id, { composition, disabledTools });
+    if (lineage.parent === undefined) this.tree.register(session, null);
+    return session;
+  }
+
+  /**
+   * `/autocompact`: persists the cap first, so a failed write changes nothing,
+   * then makes it the cap of every session and compacts the idle ones it
+   * leaves over the limit. A running turn checks the limit before its next
+   * model request. Resolves to whether the cap was persisted; without a
+   * settings file it applies to this daemon run only. Calls are applied in
+   * the order they arrive, whatever their persistence takes.
+   */
+  setAutoCompactTokens(tokens: number | null): Promise<{ persisted: boolean }> {
+    const edit = this.capEdits.then(async () => {
+      const value = tokens === null ? undefined : validAutoCompactTokens(tokens);
+      await this.onAutoCompactChange?.(tokens);
+      this.autoCompact.set(value);
+      return { persisted: this.onAutoCompactChange !== undefined };
+    });
+    this.capEdits = edit.then(() => undefined, () => undefined);
+    return edit;
+  }
+
+  get(id: SessionId): Session | undefined {
+    const session = this.live.get(id);
+    return session?.state === 'closed' ? undefined : session;
+  }
+
+  require(id: SessionId): Session {
+    const session = this.get(id);
+    if (session === undefined) throw new HarnessError('session_not_found', `session ${id} is not loaded`);
+    return session;
   }
 
   counts(): { activeTurns: number; sessions: number } {
@@ -258,120 +266,5 @@ export class SessionManager {
     for (const session of this.live.values()) await this.tree.close(session.id, 'kernel', 'daemon stopped');
     await Promise.all([...this.live.values()].map((session) => session.close()));
     this.live.clear();
-  }
-
-  /**
-   * Builds a subagent's own services in its scope on top of the session's
-   * private tool layer: adds capability layers and/or restricts to the allowed
-   * tools, then loads its model/capability plugins and role prompt. Plugins
-   * loaded here are unloaded with the session.
-   */
-  private async compose(scope: Scope, lineage: Lineage, baseTools: ToolRegistry, disabledTools: readonly string[], host?: SessionHostOptions): Promise<void> {
-    const composition = lineage.composition ?? null;
-    const extra = composition === null ? [] : [...(composition.model === null ? [] : [composition.model.plugin]), ...composition.add.flatMap((entry) => entry.plugins)];
-    let registry: ToolRegistry = baseTools;
-    if (extra.length > 0) registry = layeredToolRegistry(registry);
-    if (lineage.tools !== undefined) registry = filteredToolRegistry(registry, lineage.tools, true);
-    if (disabledTools.length > 0) registry = denyFilteredToolRegistry(registry, disabledTools);
-    scope.provide('tools', registry);
-    if (extra.length > 0) await loadPlugins(scope, extra);
-    if (composition?.prompt != null) scope.provide('prompt', withRole(scope.tryGet('prompt'), composition.prompt));
-    if (host?.systemPrompt !== undefined) scope.provide('prompt', withSystemPrompt(scope.tryGet('prompt'), host.systemPrompt));
-  }
-
-  /** Resolves the model directory/default for one session, preferring a fresh per-session factory. */
-  private async resolveModelInit(
-    scope: Scope,
-    config: SessionConfig,
-    log: EventLog,
-  ): Promise<{ models?: ModelDirectory; defaultModel?: string }> {
-    if (this.resolveSessionModels === undefined) {
-      return {
-        ...(this.models === undefined ? {} : { models: this.models }),
-        ...(this.defaultModel === undefined ? {} : { defaultModel: this.defaultModel }),
-      };
-    }
-    const resolution = await this.resolveSessionModels({ scope, config, isNew: log.events.length === 0 });
-    const models = resolution?.directory ?? this.models;
-    const defaultModel = resolution?.defaultModel ?? this.defaultModel;
-    return {
-      ...(models === undefined ? {} : { models }),
-      ...(defaultModel === undefined ? {} : { defaultModel }),
-    };
-  }
-
-  protected async start(id: SessionId, log: EventLog, cwd: string, lineage: Lineage, config: SessionConfig, host?: SessionHostOptions): Promise<Session> {
-    const effectiveConfig = withHostApproval(withHostPluginSettings(config, host), host);
-    const scope = this.profile.fork(id);
-    // Session-local commands layered over the shared profile/root registry, so
-    // cwd-scoped contributions (project skills) never leak into other sessions.
-    scope.defer(scope.provide('commands', layeredCommandRegistry(scope.get('commands'))));
-    // Every session gets a private tool layer over the profile registry.
-    // Session-scoped tools (e.g. per-session MCP) register here and are removed
-    // with the scope; inherited profile tools remain visible but unwritable.
-    const sessionTools = layeredToolRegistry(this.profile.get('tools'));
-    const disabledTools = disabledToolsFor(config, host, lineage.disabledTools);
-    try {
-      await this.compose(scope, lineage, sessionTools, disabledTools, host);
-      // Let the composition root shadow process-level services with this
-      // session's resolved config and ephemeral host options.
-      await this.provideSessionServices?.(scope, effectiveConfig, host, { log });
-    } catch (error) {
-      await scope.dispose();
-      throw error;
-    }
-    let modelInit: { models?: ModelDirectory; defaultModel?: string };
-    let sessionCatalog: PreparedCatalog;
-    try {
-      modelInit = await this.resolveModelInit(scope, effectiveConfig, log);
-      // Fresh per-session subagent catalog (new presets/capabilities) when the
-      // composition root supplies one. The catalog tools are rebuilt from this
-      // view into the session layer so their schemas enumerate the fresh entries.
-      sessionCatalog = (await this.resolveSessionCatalog?.({ scope, config: effectiveConfig })) ?? this.catalog;
-    } catch (error) {
-      await scope.dispose();
-      throw error;
-    }
-    if (this.catalogToolsForView !== undefined) {
-      const catalogTools = this.catalogToolsForView(sessionCatalog.view);
-      const disposers = catalogTools.map((tool) => scope.get('tools').register(tool));
-      scope.defer(() => {
-        for (const dispose of disposers) dispose();
-      });
-    }
-    const provider = requireContract('workspace', scope.tryGet('workspace'), WORKSPACE_CONTRACTS, ['open'], 'add workspace-local to the profile');
-    const workspace = await provider.open(cwd, workspaceOpenOptions(host));
-    // Let profile plugins contribute session-scoped commands before the session
-    // is served; a contributor failure must not prevent the session from starting.
-    try {
-      await runWaterfall(
-        scope,
-        'session/ready',
-        {
-          sessionId: id,
-          cwd: workspace.root,
-          commands: scope.get('commands'),
-          tools: scope.get('tools'),
-          pluginSettings: effectiveConfig.pluginSettings,
-        },
-        async () => undefined,
-      );
-    } catch {
-      // Session command contributions are best-effort; the shared commands remain.
-    }
-    // `spawn` runs only after construction, so the closure never sees an unassigned binding.
-    const session: Session = new Session(buildSessionInit({
-      id, scope, log, workspace, effectiveConfig, config, now: this.now, lineage,
-      teamTools: this.teamTools, catalog: sessionCatalog, grantBroker: this.tree.grants,
-      spawnRisk: (args) => sessionCatalog.spawnRisk(args),
-      spawnHandle: (callId, signal, args) => this.tree.handle(session, callId, signal, args),
-      mountRegistry: this.mounts.registry, mountTools: this.mounts.tools, modelInit,
-      initialEffort: this.initialEffort, onModelChange: this.onModelChange, onCompactionRatioChange: this.onCompactionRatioChange,
-      pluginEvents: this.events, maxScriptCalls: config.maxScriptCalls,
-    }));
-    this.live.set(id, session);
-    this.origins.set(id, { composition: lineage.composition ?? null, disabledTools });
-    if (lineage.parent === undefined) this.tree.register(session, null);
-    return session;
   }
 }

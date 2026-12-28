@@ -1,8 +1,15 @@
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { parse } from 'smol-toml';
 import { describe, expect, it } from 'vitest';
-import { renderSelectedModel, renderSelectedTriggerRatio, writeSelectedModel } from '../src/settings-write.ts';
+import {
+  renderAutoCompactTokens,
+  renderSelectedModel,
+  renderSelectedTriggerRatio,
+  writeAutoCompactTokens,
+  writeSelectedModel,
+} from '../src/settings-write.ts';
 
 const FILE = `# keep this comment
 [providers.deepseek]
@@ -193,5 +200,68 @@ describe('minimal settings edit preserves comments and the reference manual', ()
     await writeFile(file, text, { mode: 0o600 });
     await writeSelectedModel(file, { name: 'a' });
     expect(await readFile(file, 'utf8')).toBe(text);
+  });
+});
+
+describe('writing the /autocompact limit', () => {
+  it('adds, replaces and removes [agent] auto_compact, leaving the rest of the file as written', () => {
+    const withAgent = `${FILE}[agent]\nmax_steps = 200\n`;
+    const set = `${FILE}\n[agent]\nauto_compact = 400000\n`;
+    expect(renderAutoCompactTokens(FILE, 400_000)).toBe(set);
+    expect(renderAutoCompactTokens(withAgent, 400_000)).toBe(`${FILE}[agent]\nmax_steps = 200\nauto_compact = 400000\n`);
+    expect(renderAutoCompactTokens(set, 1_000_000)).toBe(`${FILE}\n[agent]\nauto_compact = 1000000\n`);
+    // Clearing keeps a table that still has keys and drops one this command created.
+    expect(renderAutoCompactTokens(`${FILE}[agent]\nmax_steps = 200\nauto_compact = 400000\n`, null)).toBe(withAgent);
+    expect(renderAutoCompactTokens(set, null)).toBe(FILE);
+    expect(renderAutoCompactTokens(FILE, null)).toBe(FILE);
+  });
+
+  it('keeps a following table, trailing comments and a missing final newline intact', () => {
+    const file = '# top comment\n[agent]\n# keep the agents table\nmax_steps = 200\n# about approval\n\n[approval]\nmode = "ask"';
+    const next = renderAutoCompactTokens(file, 400_000);
+    // The key follows the table's last key, above the comment that describes the next table.
+    expect(next).toBe('# top comment\n[agent]\n# keep the agents table\nmax_steps = 200\nauto_compact = 400000\n# about approval\n\n[approval]\nmode = "ask"');
+    // A table with a comment of its own survives clearing.
+    expect(renderAutoCompactTokens(next, null)).toBe(file.replace('max_steps = 200\n', 'max_steps = 200\n'));
+    expect(renderAutoCompactTokens('# only this command\n[agent]\nauto_compact = 400000', null)).toBe('# only this command');
+    // The root-level dotted form names the same key.
+    const dotted = `${FILE}agent.auto_compact = 1\n`;
+    expect(renderAutoCompactTokens(dotted, 400_000)).toBe(`${FILE}agent.auto_compact = 400000\n`);
+    expect(renderAutoCompactTokens(dotted, null)).toBe(FILE);
+  });
+
+  it('never splits a value written over several lines', () => {
+    const multiLine = `${FILE}[agent]\nmax_steps = 200\ndisabled_tools = [\n  "channel_open",\n  "web_fetch",\n]\n`;
+    const next = renderAutoCompactTokens(multiLine, 400_000);
+    expect(next).toBe(`${multiLine}auto_compact = 400000\n`);
+    // The result must still load: a key inside the array would stop the daemon at its next start.
+    expect(parse(next)).toMatchObject({ agent: { max_steps: 200, disabled_tools: ['channel_open', 'web_fetch'], auto_compact: 400_000 } });
+    expect(renderAutoCompactTokens(next, null)).toBe(multiLine);
+  });
+
+  it('serializes edits of one file so two commands cannot lose each other\'s change', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'unagent-settings-lock-'));
+    const file = join(dir, 'settings.toml');
+    await writeFile(file, FILE);
+    await Promise.all([
+      writeAutoCompactTokens(file, 400_000),
+      writeSelectedModel(file, { name: 'b' }),
+      writeAutoCompactTokens(file, 1_000_000),
+    ]);
+    const text = await readFile(file, 'utf8');
+    expect(text).toContain('auto_compact = 1000000');
+    expect(text).not.toContain('auto_compact = 400000');
+    expect(text).toContain('name = "b"');
+    expect(text).not.toContain('deepseek-flash');
+  });
+
+  it('writes the file atomically and skips the write when nothing changes', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'unagent-autocompact-'));
+    const file = join(dir, 'settings.toml');
+    await writeFile(file, FILE);
+    await writeAutoCompactTokens(file, 400_000);
+    expect(await readFile(file, 'utf8')).toContain('auto_compact = 400000');
+    await writeAutoCompactTokens(file, null);
+    expect(await readFile(file, 'utf8')).toBe(FILE);
   });
 });

@@ -29,6 +29,14 @@ export const sessionConfigFromSettings = (settings: Settings): Partial<SessionCo
   ...(settings.selectedTriggerRatio === undefined ? {} : { compactionTriggerRatio: settings.selectedTriggerRatio }),
   ...(settings.defaultPresentation === undefined ? {} : { defaultPresentation: settings.defaultPresentation }),
   ...(settings.disabledTools === undefined ? {} : { disabledTools: [...settings.disabledTools] }),
+  // On unless the operator writes defer_tools = false. Off is written out as null, not left absent: a resumed session
+  // merges its snapshot over the current defaults, and an absent field would let the default turn it back on.
+  toolDeferral: settings.deferTools === false
+    ? null
+    : { ...(settings.alwaysLoadedTools === undefined ? {} : { alwaysLoaded: [...settings.alwaysLoadedTools] }) },
+  // A global operator setting rather than a per-session snapshot: the kernel lets the current
+  // value win on resume and pushes a `/autocompact` change to every live session.
+  ...(settings.autoCompactTokens === undefined ? {} : { autoCompactTokens: settings.autoCompactTokens }),
   ...(settings.steer?.envelope === undefined ? {} : { steerEnvelope: settings.steer.envelope }),
   // Session-scoped slice consumed by the memory-local prompt section and the
   // per-session tool hook. The store and scheduler stay process-level.

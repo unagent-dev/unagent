@@ -1,5 +1,6 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { renameWithRetry, type ModelChoice } from '@unagent/contracts';
+import { findTableHeader, removeTable, setTableKey } from './toml-edit.ts';
 
 /** What `[selected_model]` should say: a `[models.x]` name, or a provider and the id it serves. */
 export type SelectedModelWrite = { name: string } | { provider: string; model: string };
@@ -132,18 +133,14 @@ const rewrite = (
 };
 
 /** Rewrites settings.toml so the next daemon start runs the model/effort/window this session chose. */
-export const writeSelectedModel = async (
+export const writeSelectedModel = (
   file: string,
   target: SelectedModelWrite,
   effort?: string | null,
   contextWindow?: number,
   triggerRatio?: number,
-): Promise<void> => {
-  const text = await readFile(file, 'utf8');
-  const next = renderSelectedModel(text, target, effort, contextWindow, triggerRatio);
-  if (next === text) return;
-  await atomicWrite(file, next);
-};
+): Promise<void> =>
+  editSettingsFile(file, (text) => renderSelectedModel(text, target, effort, contextWindow, triggerRatio));
 
 /** Updates only `[selected_model].trigger_ratio`, preserving model identity and other keys. */
 export const renderSelectedTriggerRatio = (text: string, ratio: number): string => {
@@ -175,16 +172,119 @@ export const renderSelectedTriggerRatio = (text: string, ratio: number): string 
 };
 
 /** Persists a panel-selected compaction ratio under [selected_model]. */
-export const writeSelectedTriggerRatio = async (file: string, ratio: number): Promise<void> => {
-  const text = await readFile(file, 'utf8');
-  const next = renderSelectedTriggerRatio(text, ratio);
-  if (next === text) return;
-  await atomicWrite(file, next);
+export const writeSelectedTriggerRatio = (file: string, ratio: number): Promise<void> =>
+  editSettingsFile(file, (text) => renderSelectedTriggerRatio(text, ratio));
+
+/**
+ * Runs one read-modify-write edit of a settings file. Edits of the same file
+ * wait for each other, so two commands (for example `/model` and `/autocompact`
+ * at the same moment) cannot each overwrite the other's change.
+ */
+const editSettingsFile = async (file: string, render: (text: string) => string | Promise<string>): Promise<void> => {
+  const previous = pending.get(file) ?? Promise.resolve();
+  const edit = previous.catch(() => undefined).then(async () => {
+    const text = await readFile(file, 'utf8');
+    const next = await render(text);
+    if (next !== text) await atomicWrite(file, next);
+  });
+  pending.set(file, edit);
+  try {
+    await edit;
+  } finally {
+    if (pending.get(file) === edit) pending.delete(file);
+  }
 };
+const pending = new Map<string, Promise<void>>();
+let tempCounter = 0;
 
 const atomicWrite = async (file: string, content: string): Promise<void> => {
   // Written next to the file and renamed: a half-written settings.toml would stop the daemon.
-  const temp = `${file}.tmp-${process.pid}`;
+  const temp = `${file}.tmp-${process.pid}-${++tempCounter}`;
   await writeFile(temp, content, { encoding: 'utf8', mode: 0o600 });
   await renameWithRetry(temp, file);
 };
+
+const AUTO_COMPACT_KEY = 'auto_compact';
+const KEY_LINE = /^\s*auto_compact\s*=/;
+const DOTTED_KEY_LINE = /^\s*agent\.auto_compact\s*=/;
+const ANY_KEY_LINE = /^\s*[A-Za-z0-9_-]+\s*=/;
+const TABLE_HEADER = /^\s*\[/;
+
+/** Line after the table starting at `header`: its keys, and whatever comments or blank lines follow them. */
+const tableEnd = (lines: readonly string[], header: number): number => {
+  let end = header + 1;
+  while (end < lines.length && !TABLE_HEADER.test(lines[end] ?? '')) end += 1;
+  while (end > header + 1 && (lines[end - 1] ?? '').trim() === '') end -= 1;
+  return end;
+};
+
+const OUTSIDE_STRINGS = /"(?:\\.|[^"\\])*"|'[^']*'/g;
+
+/** How many brackets a line opens outside its strings; a multi-line array or inline table is one value. */
+const openBrackets = (line: string): number => {
+  const code = line.replace(OUTSIDE_STRINGS, '');
+  return (code.match(/[[{]/g)?.length ?? 0) - (code.match(/[\]}]/g)?.length ?? 0);
+};
+
+/**
+ * Where a new key belongs: after the whole value of the table's last key, so
+ * trailing comments stay below it and a value written over several lines is
+ * never split.
+ */
+const lastValueEnd = (lines: readonly string[], header: number, end: number): number => {
+  let insertion = header + 1;
+  let open = 0;
+  for (let index = header + 1; index < end; index += 1) {
+    const line = lines[index] ?? '';
+    if (open === 0 && !ANY_KEY_LINE.test(line)) continue;
+    open += openBrackets(line);
+    insertion = index + 1;
+    if (open <= 0) open = 0;
+  }
+  return insertion;
+};
+
+/** Whether the table holds nothing but blank lines, so removing it loses nothing. */
+const tableIsEmpty = (lines: readonly string[], header: number, end: number): boolean =>
+  lines.slice(header + 1, end).every((line) => line.trim() === '');
+
+/**
+ * The same file with `[agent] auto_compact` set to `tokens`, or removed for
+ * null. Only that key changes: an existing table gains the key after its last
+ * key, a file without the table gets one appended, and clearing the key drops
+ * a table that this command created and nothing else uses.
+ */
+export const renderAutoCompactTokens = (text: string, tokens: number | null): string => {
+  const lines = text.split('\n');
+  // `agent.auto_compact = 400000` at the root names the same key as the table form.
+  const dotted = lines.findIndex((line) => DOTTED_KEY_LINE.test(line));
+  if (dotted !== -1) {
+    if (tokens === null) {
+      lines.splice(dotted, 1);
+      return lines.join('\n');
+    }
+    lines[dotted] = `agent.${AUTO_COMPACT_KEY} = ${tokens}`;
+    return lines.join('\n');
+  }
+  const header = findTableHeader(lines, ['agent']);
+  if (header === -1) return tokens === null ? text : setTableKey(text, ['agent'], AUTO_COMPACT_KEY, String(tokens));
+  const end = tableEnd(lines, header);
+  const index = lines.findIndex((line, position) => position > header && position < end && KEY_LINE.test(line));
+  if (tokens === null) {
+    if (index === -1) return text;
+    lines.splice(index, 1);
+    // Drop the table only when this command created it: no other key and no comment would be lost.
+    if (!tableIsEmpty(lines, header, tableEnd(lines, header))) return lines.join('\n');
+    return removeTable(lines.join('\n'), ['agent']).replace(/([^\n]\n)\n$/, '$1');
+  }
+  if (index !== -1) {
+    lines[index] = `${AUTO_COMPACT_KEY} = ${tokens}`;
+    return lines.join('\n');
+  }
+  lines.splice(lastValueEnd(lines, header, end), 0, `${AUTO_COMPACT_KEY} = ${tokens}`);
+  return lines.join('\n');
+};
+
+/** Rewrites settings.toml so the next daemon start keeps the `/autocompact` limit. */
+export const writeAutoCompactTokens = (file: string, tokens: number | null): Promise<void> =>
+  editSettingsFile(file, (text) => renderAutoCompactTokens(text, tokens));

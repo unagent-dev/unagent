@@ -182,7 +182,7 @@ export const SETTINGS_REFERENCE_TEMPLATE = `# ==================================
 # =============================================================================
 # 3) AGENT LIMITS
 # -----------------------------------------------------------------------------
-# Bounds on a single turn / script run. All optional; unset means no limit.
+# Bounds on a single turn / script run, and the context limit (auto_compact, written by /autocompact). All optional.
 # =============================================================================
 # [agent]
 # # Maximum model requests (steps) per turn for every agent; stops runaway loops. Positive integer.
@@ -192,7 +192,7 @@ export const SETTINGS_REFERENCE_TEMPLATE = `# ==================================
 # # After this many direct read-only calls in a turn, suggest run_script batching; 0 off.
 # script_hint_after = 3
 # default_presentation = "code"  # native (default) | code (global Code mode) | auto; /code overrides
-# disabled_tools = ["channel_open", "channel_post"]  # exact names; hidden from the model, which saves tokens
+# disabled_tools = ["channel_open"]  # exact names; hidden from the model, which saves tokens. defer_tools = false turns off deferred loading (on by default: only a core set of schemas is sent and the model loads the rest with tool_search); always_loaded_tools = ["web_fetch"] adds names to the core set
 # [background_tasks]  # max_agent_tasks = 16, max_shell_processes = 16 (1..10000)
 # Env overrides: UNAGENT_MAX_BACKGROUND_AGENT_TASKS / UNAGENT_MAX_BACKGROUND_SHELL_PROCESSES
 # [steer]
