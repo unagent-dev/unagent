@@ -6,7 +6,7 @@ import {
   type SessionUpdate as AcpSessionUpdate,
 } from '@agentclientprotocol/sdk';
 import { isAbsolute } from 'node:path';
-import type { TurnOutcome } from '@unagent/contracts';
+import type { PendingUserInput, TurnOutcome } from '@unagent/contracts';
 import type { SessionUpdate as KernelSessionUpdate } from '@unagent/kernel';
 import { createAcpTitleStore, type AcpTitleStore } from './acp-titles.ts';
 import {
@@ -14,6 +14,11 @@ import {
   configOptionsFromInfo,
 } from './acp-config.ts';
 import { registerSessionHandlers } from './acp-session-handlers.ts';
+import {
+  askElicitationRequest,
+  decisionFromElicitation,
+  elicitationSupported,
+} from './acp-user-input.ts';
 export { effortConfigOption, modelConfigOption } from './acp-config.ts';
 import { AcpProjector, type ApprovalRequestedEvent } from './acp-projector.ts';
 import type { AcpBackend } from './acp-backend.ts';
@@ -68,6 +73,7 @@ export const createAcpApp = (backend: AcpBackend, options: AcpAppOptions) => {
   const titleStore = options.titleStore ?? createAcpTitleStore();
   const sessions = new Map<string, AcpSessionState>();
   let client: AgentContext | undefined;
+  let clientCapabilities: unknown;
 
   const app = new AgentApp({ name: options.agentInfo.name });
   app.onConnect((connection) => {
@@ -128,6 +134,73 @@ export const createAcpApp = (backend: AcpBackend, options: AcpAppOptions) => {
     }
   };
 
+  const handleUserInput = async (state: AcpSessionState, event: PendingUserInput): Promise<void> => {
+    const cancel = async (reason: 'user' | 'unavailable' | 'interrupted' = 'unavailable'): Promise<void> => {
+      try {
+        await backend.answerUserInput?.(state.id, event.requestId, { outcome: 'cancelled', reason });
+      } catch {
+        // The kernel may already have interrupted or recovered this request.
+      }
+    };
+    if (client === undefined || backend.answerUserInput === undefined) {
+      await cancel('unavailable');
+      return;
+    }
+
+    if (elicitationSupported(clientCapabilities)) {
+      try {
+        const response = await client.request(
+          'elicitation/create',
+          askElicitationRequest(state.id, event),
+        );
+        await backend.answerUserInput(
+          state.id,
+          event.requestId,
+          decisionFromElicitation(event, response as Parameters<typeof decisionFromElicitation>[1]),
+        );
+      } catch {
+        await cancel('unavailable');
+      }
+      return;
+    }
+
+    // Stable v1 clients without elicitation still get a selectable permission card.
+    try {
+      const response = await client.request('session/request_permission', {
+        sessionId: state.id,
+        toolCall: {
+          toolCallId: event.callId,
+          title: event.header ?? event.question,
+          name: 'ask_human',
+          kind: 'other',
+          status: 'pending',
+          rawInput: event,
+        },
+        options: event.options.map((option, index) => ({
+          optionId: `choice_${index}`,
+          name: option.label,
+          kind: 'allow_once' as const,
+        })),
+      }) as { outcome: { outcome: string; optionId: string } };
+      if (response.outcome.outcome !== 'selected') {
+        await cancel('user');
+        return;
+      }
+      const index = Number(response.outcome.optionId.replace(/^choice_/, ''));
+      const option = event.options[index];
+      if (option === undefined) {
+        await cancel('user');
+        return;
+      }
+      await backend.answerUserInput(state.id, event.requestId, {
+        outcome: 'answered',
+        answer: { text: option.label, selectedIndex: index, custom: false },
+      });
+    } catch {
+      await cancel('unavailable');
+    }
+  };
+
   const attachSession = (
     id: string,
     cwd: string,
@@ -153,6 +226,7 @@ export const createAcpApp = (backend: AcpBackend, options: AcpAppOptions) => {
     state.projector = new AcpProjector(id, {
       notify: (update) => notify(state, update),
       requestApproval: (event) => handleApproval(state, event),
+      requestUserInput: (event) => handleUserInput(state, event),
       onTurnStarted: (turnId, inputIds) => {
         const record: TurnRecord = { inputIds: new Set(inputIds) };
         state.turns.set(turnId, record);
@@ -194,6 +268,7 @@ export const createAcpApp = (backend: AcpBackend, options: AcpAppOptions) => {
     titleStore,
     sessions,
     getClient: () => client,
+    setClientCapabilities: (capabilities) => { clientCapabilities = capabilities; },
     notify,
     attachSession,
     requireAbsoluteCwd,

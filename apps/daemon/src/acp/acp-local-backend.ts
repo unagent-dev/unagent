@@ -1,5 +1,12 @@
 import { localPrincipal, type Kernel, type Principal, type SessionUpdate } from '@unagent/kernel';
-import type { ApprovalScope, RequestId, SessionEvent, SessionId, SessionSummary } from '@unagent/contracts';
+import type {
+  ApprovalScope,
+  RequestId,
+  SessionEvent,
+  SessionId,
+  SessionSummary,
+  UserInputDecision,
+} from '@unagent/contracts';
 import { putAttachment } from '../attachment-rpc.ts';
 import type { AcpImageInput } from './acp-mapper.ts';
 import type { AcpBackend, AcpHostOptions, AcpModelChoice, AcpResumedSession } from './acp-backend.ts';
@@ -115,6 +122,19 @@ export class LocalAcpBackend implements AcpBackend {
       requestId as RequestId,
       decision,
       scope,
+    );
+  }
+
+  async answerUserInput(
+    sessionId: string,
+    requestId: string,
+    decision: UserInputDecision,
+  ): Promise<void> {
+    this.kernel.bus.answerUserInput(
+      this.principal,
+      sessionId as SessionId,
+      requestId as RequestId,
+      decision,
     );
   }
 

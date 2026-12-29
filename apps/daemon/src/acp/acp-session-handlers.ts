@@ -103,6 +103,7 @@ export interface SessionHandlerDeps {
   titleStore: AcpTitleStore;
   sessions: Map<string, AcpSessionState>;
   getClient: () => AgentContext | undefined;
+  setClientCapabilities: (capabilities: unknown) => void;
   notify: (state: AcpSessionState, update: SessionUpdate) => void;
   attachSession: (
     id: string,
@@ -122,7 +123,7 @@ export interface SessionHandlerDeps {
 
 export const registerSessionHandlers = (app: AgentApp, deps: SessionHandlerDeps): void => {
   const {
-    backend, titleStore, sessions, getClient, attachSession,
+    backend, titleStore, sessions, getClient, setClientCapabilities, attachSession,
     requireAbsoluteCwd, requireSession,
     agentInfo, configOptionsFromInfo, applyInitialConfig,
   } = deps;
@@ -134,6 +135,7 @@ app.onRequest('initialize', async (context) => {
     if (context.params.protocolVersion !== 1 && context.params.protocolVersion !== 2) {
       throw RequestError.unsupportedProtocolVersion(context.params.protocolVersion, [1, 2]);
     }
+    setClientCapabilities(context.params.clientCapabilities);
     return {
       protocolVersion: 1,
       agentInfo: { name: agentInfo.name, version: agentInfo.version ?? 'dev' },

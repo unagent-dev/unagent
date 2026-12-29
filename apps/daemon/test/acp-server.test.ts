@@ -1,75 +1,12 @@
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { realpathSync } from 'node:fs';
-import {
-  ClientApp,
-  type RequestPermissionRequest,
-  type SessionNotification,
-} from '@agentclientprotocol/sdk';
 import { FakeModel, callTool, hang, say } from '@unagent/testkit';
 import { describe, expect, it } from 'vitest';
-import { provideAttachmentReader } from '../src/attachment-store.ts';
-import { LocalAcpBackend } from '../src/acp/acp-local-backend.ts';
-import { createAcpApp, effortConfigOption, modelConfigOption } from '../src/acp/acp-server.ts';
-import { createAcpTitleStore } from '../src/acp/acp-titles.ts';
-import { startTestDaemon, type TestDaemon } from '../../../test/support/daemon.ts';
+import { effortConfigOption, modelConfigOption } from '../src/acp/acp-server.ts';
+import { startAcp, testCwd } from './acp-test-harness.ts';
 
-const testCwd = realpathSync(tmpdir());
 const png = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
   'base64',
 );
-
-interface Harness {
-  daemon: TestDaemon;
-  connection: ReturnType<ClientApp['connect']>;
-  updates: SessionNotification[];
-  permission: RequestPermissionRequest | undefined;
-  close(): Promise<void>;
-}
-
-const startAcp = async (model: FakeModel, options?: { tools?: Parameters<typeof startTestDaemon>[0]['tools']; attachments?: boolean }): Promise<Harness> => {
-  const titleDir = await mkdtemp(join(tmpdir(), 'unagent-acp-titles-'));
-  const daemon = await startTestDaemon({
-    model,
-    tools: options?.tools,
-    ...(options?.attachments ? {
-      provideSessionServices: (scope, _config, _host, context) => {
-        if (context !== undefined) provideAttachmentReader(scope, context.log);
-      },
-    } : {}),
-  });
-  const backend = new LocalAcpBackend(daemon.kernel);
-  const app = createAcpApp(backend, {
-    agentInfo: { name: 'unagent-test', version: 'test' },
-    titleStore: createAcpTitleStore(titleDir),
-  });
-  const clientApp = new ClientApp();
-  const updates: SessionNotification[] = [];
-  let permission: RequestPermissionRequest | undefined;
-  clientApp.onNotification('session/update', (context) => {
-    updates.push(context.params);
-  });
-  clientApp.onRequest('session/request_permission', async (context) => {
-    permission = context.params;
-    return { outcome: { outcome: 'selected', optionId: 'allow_once' } };
-  });
-  const connection = clientApp.connect(app);
-  await connection.agent.request('initialize', { protocolVersion: 1 });
-  return {
-    daemon,
-    connection,
-    updates,
-    get permission() { return permission; },
-    async close() {
-      connection.close();
-      await backend.close();
-      await daemon.stop();
-      await rm(titleDir, { recursive: true, force: true });
-    },
-  };
-};
 
 const writeTool = {
   name: 'write',
@@ -165,6 +102,50 @@ describe('ACP local server', () => {
     }
   });
 
+  it('maps ask_human to an elicitation form and returns the answer', async () => {
+    const harness = await startAcp(new FakeModel([
+      callTool('ask_human', {
+        question: '选哪个方向？',
+        header: '范围选择',
+        options: [{ label: 'A：测试选项', description: '选项描述' }, { label: 'B' }],
+        allowSupplement: true,
+      }, 'call-ask'),
+      say('done'),
+    ]), { elicitation: true });
+    try {
+      const created = await harness.connection.agent.request('session/new', { cwd: testCwd, mcpServers: [] });
+      const result = await harness.connection.agent.request('session/prompt', {
+        sessionId: created.sessionId,
+        prompt: [{ type: 'text', text: 'ask' }],
+      });
+      expect(result.stopReason).toBe('end_turn');
+      expect(harness.elicitation).toMatchObject({
+        mode: 'form',
+        message: '选哪个方向？',
+        requestedSchema: {
+          type: 'object',
+          properties: {
+            answer: { enum: ['A：测试选项', 'B'] },
+            supplement: { type: 'string' },
+          },
+          required: ['answer'],
+        },
+      });
+      const resultUpdate = harness.updates
+        .map((notification) => notification.update)
+        .filter((update) => update.sessionUpdate === 'tool_call_update' && update.toolCallId === 'call-ask')
+        .at(-1);
+      expect(resultUpdate).toMatchObject({
+        rawOutput: {
+          status: 'ok',
+          output: { answer: 'A：测试选项\n补充说明', selectedIndex: 0, custom: true },
+        },
+      });
+    } finally {
+      await harness.close();
+    }
+  });
+
   it('maps session/cancel to cancelled without a JSON-RPC error', async () => {
     const model = new FakeModel([hang([{ type: 'text.delta', text: 'thinking' }])]);
     const harness = await startAcp(model);
@@ -246,41 +227,3 @@ describe('ACP local server', () => {
     }
   });
 });
-
-describe('ACP shared-daemon bridge', () => {
-  it('isolates events for multiple ACP sessions over one socket connection', async () => {
-    const daemon = await startTestDaemon({ model: new FakeModel([say('one'), say('two')]) });
-    const { BridgeAcpBackend } = await import('../src/acp/acp-bridge.ts');
-    const backend = await BridgeAcpBackend.connect(daemon.server.socketPath);
-    const titleDir = await mkdtemp(join(tmpdir(), 'unagent-acp-titles-'));
-    const app = createAcpApp(backend, {
-      agentInfo: { name: 'unagent-test', version: 'test' },
-      titleStore: createAcpTitleStore(titleDir),
-    });
-    const clientApp = new ClientApp();
-    const updates: SessionNotification[] = [];
-    clientApp.onNotification('session/update', (context) => {
-    updates.push(context.params);
-  });
-    const connection = clientApp.connect(app);
-    try {
-      await connection.agent.request('initialize', { protocolVersion: 1 });
-      const first = await connection.agent.request('session/new', { cwd: testCwd, mcpServers: [] });
-      const second = await connection.agent.request('session/new', { cwd: testCwd, mcpServers: [] });
-      await connection.agent.request('session/prompt', { sessionId: first.sessionId, prompt: [{ type: 'text', text: 'one' }] });
-      await connection.agent.request('session/prompt', { sessionId: second.sessionId, prompt: [{ type: 'text', text: 'two' }] });
-      const firstChunks = updates.filter((update) => update.sessionId === first.sessionId);
-      const secondChunks = updates.filter((update) => update.sessionId === second.sessionId);
-      expect(firstChunks.some((update) => update.update.sessionUpdate === 'agent_message_chunk')).toBe(true);
-      expect(secondChunks.some((update) => update.update.sessionUpdate === 'agent_message_chunk')).toBe(true);
-      expect(firstChunks.every((update) => update.sessionId === first.sessionId)).toBe(true);
-      expect(secondChunks.every((update) => update.sessionId === second.sessionId)).toBe(true);
-    } finally {
-      connection.close();
-      await backend.close();
-      await daemon.stop();
-      await rm(titleDir, { recursive: true, force: true });
-    }
-  });
-});
-

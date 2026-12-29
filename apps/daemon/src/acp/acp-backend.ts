@@ -5,6 +5,7 @@ import type {
   SessionId,
   SessionMcpServer,
   SessionSummary,
+  UserInputDecision,
 } from '@unagent/contracts';
 import type { SessionUpdate } from '@unagent/kernel';
 import type { AcpImageInput } from './acp-mapper.ts';
@@ -48,6 +49,11 @@ export interface AcpBackend {
     requestId: string,
     decision: 'allow' | 'deny',
     scope: ApprovalScope,
+  ): Promise<void>;
+  answerUserInput?(
+    sessionId: string,
+    requestId: string,
+    decision: UserInputDecision,
   ): Promise<void>;
   subscribe(sessionId: string, listener: (update: SessionUpdate) => void): () => void;
   subscribeAgentEvents(

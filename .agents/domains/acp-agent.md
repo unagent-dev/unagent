@@ -205,7 +205,10 @@ sample on `session/load`; `used` approximates current context tokens and `size`
 is the active model/context limit. Token counts and cache/reasoning breakdowns
 remain in the session event log, but ACP v1's `usage_update` has no
 input/output breakdown or cost field, so Mewtwo's account-cost/quota stats are
-not exposed through this protocol. `session/close` interrupts active work,
+not exposed through this protocol. `ask_human` maps to an ACP form
+`elicitation/create` request when the client advertises form elicitation, with
+a selectable `answer` field and optional `supplement` text; clients without
+elicitation fall back to permission options. `session/close` interrupts active work,
 unsubscribes projectors, and frees the ACP session mapping. `session/list`
 normalizes `/tmp` vs `/private/tmp`-style cwd aliases via `realpath`.
 
