@@ -1,6 +1,6 @@
 {
   "name": "@unagent/cli",
-  "version": "0.3.14",
+  "version": "0.3.15",
   "description": "unAgent terminal coding agent — installable CLI (Rust/Ratatui TUI + Node daemon)",
   "type": "module",
   "bin": {
