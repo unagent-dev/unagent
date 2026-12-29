@@ -192,6 +192,26 @@ T3's ACP v1 MCP server entries may omit the `type` discriminator for stdio
 servers (`{name, command, args, env}`); infer `stdio` from `command` and `http`
 from `url`, and treat omitted `env`/`headers` arrays as empty records.
 
+The adapter returns the unAgent model directory as an ACP `category: "model"`
+select config option in `session/new` and `session/load`, plus a
+`category: "thought_level"` effort selector when the chosen model advertises
+effort levels. It supports `session/options` and
+`session/set_config_option` for `model` and `effort` in local-kernel mode.
+T3 uses these options to populate its model/reasoning pickers; the model list
+is capped at 64 entries to match T3's client limit. ACP model/effort changes are
+session-scoped and do not rewrite `settings.toml` in local ACP mode. The
+projector emits `usage_update` from each `model/usage` event and the latest
+sample on `session/load`; `used` approximates current context tokens and `size`
+is the active model/context limit. Token counts and cache/reasoning breakdowns
+remain in the session event log, but ACP v1's `usage_update` has no
+input/output breakdown or cost field, so Mewtwo's account-cost/quota stats are
+not exposed through this protocol. `ask_human` maps to an ACP form
+`elicitation/create` request when the client advertises form elicitation, with
+a selectable `answer` field and optional `supplement` text; clients without
+elicitation fall back to permission options. `session/close` interrupts active work,
+unsubscribes projectors, and frees the ACP session mapping. `session/list`
+normalizes `/tmp` vs `/private/tmp`-style cwd aliases via `realpath`.
+
 If T3 Server does not inherit the shell `PATH`, set its provider environment
 `PATH` to include the Node and pnpm bin directories, or configure the
 executable as the absolute Node binary and pass the absolute `daemon.mjs --acp`

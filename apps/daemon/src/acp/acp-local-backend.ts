@@ -1,8 +1,15 @@
 import { localPrincipal, type Kernel, type Principal, type SessionUpdate } from '@unagent/kernel';
-import type { ApprovalScope, RequestId, SessionEvent, SessionId, SessionSummary } from '@unagent/contracts';
+import type {
+  ApprovalScope,
+  RequestId,
+  SessionEvent,
+  SessionId,
+  SessionSummary,
+  UserInputDecision,
+} from '@unagent/contracts';
 import { putAttachment } from '../attachment-rpc.ts';
 import type { AcpImageInput } from './acp-mapper.ts';
-import type { AcpBackend, AcpHostOptions, AcpResumedSession } from './acp-backend.ts';
+import type { AcpBackend, AcpHostOptions, AcpModelChoice, AcpResumedSession } from './acp-backend.ts';
 
 export class LocalAcpBackend implements AcpBackend {
   private readonly principal: Principal = localPrincipal('acp');
@@ -12,6 +19,36 @@ export class LocalAcpBackend implements AcpBackend {
     this.kernel = kernel;
   }
 
+  private modelInfo(session: {
+    models(): readonly {
+      name: string;
+      description: string;
+      info?: { id?: string; displayName?: string; effortLevels?: readonly string[] };
+    }[];
+    modelName(): string;
+    reasoningEffort(): string | null | undefined;
+  }): {
+    models: AcpModelChoice[];
+    currentModel?: string;
+    effortLevels?: string[];
+    currentEffort?: string | null;
+  } {
+    const choices = session.models();
+    const models = choices.map((choice) => ({
+      value: choice.name,
+      name: choice.info?.displayName ?? choice.info?.id ?? choice.name,
+      ...(choice.description ? { description: choice.description } : {}),
+    }));
+    const current = session.modelName();
+    const currentChoice = choices.find((choice) => choice.name === current);
+    return {
+      models,
+      currentModel: models.some((model) => model.value === current) ? current : models[0]?.value,
+      effortLevels: currentChoice?.info?.effortLevels ? [...currentChoice.info.effortLevels] : undefined,
+      currentEffort: session.reasoningEffort(),
+    };
+  }
+
   async createSession(cwd: string, host?: AcpHostOptions): Promise<AcpResumedSession> {
     const session = await this.kernel.bus.create(this.principal, cwd, host);
     return {
@@ -19,6 +56,7 @@ export class LocalAcpBackend implements AcpBackend {
       cwd: session.cwd,
       events: [],
       contextLimit: session.info().contextLimit,
+      ...this.modelInfo(session),
     };
   }
 
@@ -29,6 +67,7 @@ export class LocalAcpBackend implements AcpBackend {
       cwd,
       events: [...session.log.events],
       contextLimit: session.info().contextLimit,
+      ...this.modelInfo(session),
     };
   }
 
@@ -60,6 +99,17 @@ export class LocalAcpBackend implements AcpBackend {
     return this.kernel.bus.interrupt(this.principal, sessionId as SessionId);
   }
 
+  async setModel(
+    sessionId: string,
+    model: string,
+    effort?: string | null,
+  ): Promise<{ effortLevels?: string[] }> {
+    const session = this.kernel.bus.read(this.principal, sessionId as SessionId);
+    await session.setModel(model, 'acp', effort === undefined ? null : effort);
+    const choice = session.models().find((item) => item.name === model);
+    return { effortLevels: choice?.info?.effortLevels ? [...choice.info.effortLevels] : undefined };
+  }
+
   async approve(
     sessionId: string,
     requestId: string,
@@ -72,6 +122,19 @@ export class LocalAcpBackend implements AcpBackend {
       requestId as RequestId,
       decision,
       scope,
+    );
+  }
+
+  async answerUserInput(
+    sessionId: string,
+    requestId: string,
+    decision: UserInputDecision,
+  ): Promise<void> {
+    this.kernel.bus.answerUserInput(
+      this.principal,
+      sessionId as SessionId,
+      requestId as RequestId,
+      decision,
     );
   }
 

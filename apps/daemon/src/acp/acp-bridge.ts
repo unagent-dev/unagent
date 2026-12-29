@@ -40,8 +40,15 @@ export class BridgeAcpBackend implements AcpBackend {
       }
     });
     socket.on('close', () => {
+      const intentionalClose = this.closed;
       this.closed = true;
       this.peer.close();
+      // Unexpected daemon disconnect leaves in-flight ACP prompts unobservable.
+      // Exit so the client sees a failed process instead of waiting forever.
+      if (!intentionalClose) {
+        console.error('unagent ACP bridge: daemon socket closed; exiting');
+        process.exit(1);
+      }
     });
   }
 

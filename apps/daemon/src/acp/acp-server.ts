@@ -1,19 +1,31 @@
-import { AgentApp, RequestError, type AgentContext, type SessionUpdate as AcpSessionUpdate } from '@agentclientprotocol/sdk';
+import {
+  AgentApp,
+  RequestError,
+  type AgentContext,
+  type SessionConfigOption,
+  type SessionUpdate as AcpSessionUpdate,
+} from '@agentclientprotocol/sdk';
 import { isAbsolute } from 'node:path';
-import type { TurnOutcome } from '@unagent/contracts';
+import type { PendingUserInput, TurnOutcome } from '@unagent/contracts';
 import type { SessionUpdate as KernelSessionUpdate } from '@unagent/kernel';
 import { createAcpTitleStore, type AcpTitleStore } from './acp-titles.ts';
+import {
+  applyInitialConfig,
+  configOptionsFromInfo,
+} from './acp-config.ts';
+import { registerSessionHandlers } from './acp-session-handlers.ts';
+import {
+  askElicitationRequest,
+  decisionFromElicitation,
+  elicitationSupported,
+} from './acp-user-input.ts';
+export { effortConfigOption, modelConfigOption } from './acp-config.ts';
 import { AcpProjector, type ApprovalRequestedEvent } from './acp-projector.ts';
 import type { AcpBackend } from './acp-backend.ts';
 import {
-  approvalFromAcp,
   approvalOptions,
   decisionFromOptionId,
-  mcpServersFromAcp,
-  normalizeTitle,
   promptFromAcpBlocks,
-  readApprovalMeta,
-  sessionInfoUpdate,
   toolKindForName,
   toolTitle,
 } from './acp-mapper.ts';
@@ -32,9 +44,11 @@ interface TurnRecord {
   outcome?: TurnOutcome;
 }
 
-interface AcpSessionState {
+export interface AcpSessionState {
   id: string;
   cwd: string;
+  currentModel?: string;
+  configOptions: SessionConfigOption[];
   projector: AcpProjector;
   unsubscribe: () => void;
   unsubscribeAgents: () => void;
@@ -55,18 +69,11 @@ const requireAbsoluteCwd = (cwd: unknown): string => {
   return cwd;
 };
 
-const hostFromSessionParams = (params: unknown) => {
-  const raw = params as { mcpServers?: unknown; _meta?: unknown; approval?: unknown };
-  return {
-    mcpServers: mcpServersFromAcp(raw.mcpServers),
-    ...(approvalFromAcp(raw.approval) ?? readApprovalMeta(raw._meta) ?? {}),
-  };
-};
-
 export const createAcpApp = (backend: AcpBackend, options: AcpAppOptions) => {
   const titleStore = options.titleStore ?? createAcpTitleStore();
   const sessions = new Map<string, AcpSessionState>();
   let client: AgentContext | undefined;
+  let clientCapabilities: unknown;
 
   const app = new AgentApp({ name: options.agentInfo.name });
   app.onConnect((connection) => {
@@ -127,10 +134,88 @@ export const createAcpApp = (backend: AcpBackend, options: AcpAppOptions) => {
     }
   };
 
-  const attachSession = (id: string, cwd: string, contextLimit?: number): AcpSessionState => {
+  const handleUserInput = async (state: AcpSessionState, event: PendingUserInput): Promise<void> => {
+    const cancel = async (reason: 'user' | 'unavailable' | 'interrupted' = 'unavailable'): Promise<void> => {
+      try {
+        await backend.answerUserInput?.(state.id, event.requestId, { outcome: 'cancelled', reason });
+      } catch {
+        // The kernel may already have interrupted or recovered this request.
+      }
+    };
+    if (client === undefined || backend.answerUserInput === undefined) {
+      await cancel('unavailable');
+      return;
+    }
+
+    if (elicitationSupported(clientCapabilities)) {
+      try {
+        const response = await client.request(
+          'elicitation/create',
+          askElicitationRequest(state.id, event),
+        );
+        await backend.answerUserInput(
+          state.id,
+          event.requestId,
+          decisionFromElicitation(event, response as Parameters<typeof decisionFromElicitation>[1]),
+        );
+      } catch {
+        await cancel('unavailable');
+      }
+      return;
+    }
+
+    // Stable v1 clients without elicitation still get a selectable permission card.
+    try {
+      const response = await client.request('session/request_permission', {
+        sessionId: state.id,
+        toolCall: {
+          toolCallId: event.callId,
+          title: event.header ?? event.question,
+          name: 'ask_human',
+          kind: 'other',
+          status: 'pending',
+          rawInput: event,
+        },
+        options: event.options.map((option, index) => ({
+          optionId: `choice_${index}`,
+          name: option.label,
+          kind: 'allow_once' as const,
+        })),
+      }) as { outcome: { outcome: string; optionId: string } };
+      if (response.outcome.outcome !== 'selected') {
+        await cancel('user');
+        return;
+      }
+      const index = Number(response.outcome.optionId.replace(/^choice_/, ''));
+      const option = event.options[index];
+      if (option === undefined) {
+        await cancel('user');
+        return;
+      }
+      await backend.answerUserInput(state.id, event.requestId, {
+        outcome: 'answered',
+        answer: { text: option.label, selectedIndex: index, custom: false },
+      });
+    } catch {
+      await cancel('unavailable');
+    }
+  };
+
+  const attachSession = (
+    id: string,
+    cwd: string,
+    contextLimit?: number,
+    configOptions: SessionConfigOption[] = [],
+  ): AcpSessionState => {
+    const previous = sessions.get(id);
+    if (previous !== undefined) {
+      previous.unsubscribe();
+      previous.unsubscribeAgents();
+    }
     const state: AcpSessionState = {
       id,
       cwd,
+      configOptions,
       projector: undefined as unknown as AcpProjector,
       unsubscribe: () => undefined,
       unsubscribeAgents: () => undefined,
@@ -141,6 +226,7 @@ export const createAcpApp = (backend: AcpBackend, options: AcpAppOptions) => {
     state.projector = new AcpProjector(id, {
       notify: (update) => notify(state, update),
       requestApproval: (event) => handleApproval(state, event),
+      requestUserInput: (event) => handleUserInput(state, event),
       onTurnStarted: (turnId, inputIds) => {
         const record: TurnRecord = { inputIds: new Set(inputIds) };
         state.turns.set(turnId, record);
@@ -177,86 +263,19 @@ export const createAcpApp = (backend: AcpBackend, options: AcpAppOptions) => {
     return undefined;
   };
 
-  app.onRequest('initialize', async (context) => {
-    // Some clients (notably T3 Code) send the ACP v2 version number during
-    // negotiation while retaining the v1 initialize request fields. Accept
-    // that hybrid handshake and answer with the stable v1 response shape; the
-    // client then detects agentInfo and uses v1 session methods.
-    if (context.params.protocolVersion !== 1 && context.params.protocolVersion !== 2) {
-      throw RequestError.unsupportedProtocolVersion(context.params.protocolVersion, [1, 2]);
-    }
-    return {
-      protocolVersion: 1,
-      agentInfo: { name: options.agentInfo.name, version: options.agentInfo.version ?? 'dev' },
-      agentCapabilities: {
-        loadSession: true,
-        promptCapabilities: { image: true },
-        mcpCapabilities: { http: true },
-        sessionCapabilities: {
-          list: {},
-          title: {},
-        },
-      },
-    };
-  });
-
-  app.onRequest('session/new', async (context) => {
-    const cwd = requireAbsoluteCwd(context.params.cwd);
-    const info = await backend.createSession(cwd, hostFromSessionParams(context.params as unknown));
-    attachSession(info.sessionId, cwd, info.contextLimit);
-    return { sessionId: info.sessionId };
-  });
-
-  app.onRequest('session/load', async (context) => {
-    const cwd = requireAbsoluteCwd(context.params.cwd);
-    if (!Array.isArray(context.params.mcpServers)) {
-      throw RequestError.invalidParams(undefined, '"mcpServers" must be an array');
-    }
-    const summary = (await backend.listSessions()).find((item) => item.id === context.params.sessionId);
-    if (summary === undefined) throw RequestError.sessionNotFound(context.params.sessionId);
-    if (summary.cwd !== cwd) {
-      throw RequestError.invalidParams(undefined, '"cwd" does not match the stored session directory');
-    }
-    const info = await backend.resumeSession(
-      context.params.sessionId,
-      cwd,
-      hostFromSessionParams(context.params as unknown),
-    );
-    const state = attachSession(info.sessionId, cwd, info.contextLimit);
-    await state.projector.replay(info.events);
-    return { _meta: { sessionId: info.sessionId } };
-  });
-
-  app.onRequest('session/list', async (context) => {
-    const cwd = context.params.cwd === undefined || context.params.cwd === null ? undefined : context.params.cwd;
-    const summaries = await backend.listSessions(cwd);
-    const titles = await titleStore.getMany(summaries.map((summary) => summary.id));
-    const sessions = summaries
-      .filter((summary) => typeof summary.cwd === 'string' && isAbsolute(summary.cwd))
-      .map((summary) => ({
-        sessionId: summary.id,
-        cwd: summary.cwd as string,
-        title: titles.get(summary.id) ?? summary.preview ?? null,
-        updatedAt: new Date(summary.updatedAt).toISOString(),
-      }));
-    return { sessions };
-  });
-
-  app.onRequest('session/set_title', async (context) => {
-    const sessionId = context.params.sessionId;
-    const state = requireSession(sessionId);
-    const title = normalizeTitle(context.params.title);
-    if (!(await backend.sessionExists(sessionId))) throw RequestError.sessionNotFound(sessionId);
-    await titleStore.set(sessionId, title);
-    void client?.notify('session/update', {
-      sessionId: state.id,
-      update: sessionInfoUpdate(state.id, title),
-    });
-    return { title };
-  });
-
-  app.onRequest('session/delete', async () => {
-    throw RequestError.methodNotFound('session/delete is not supported: unAgent has no safe session-store deletion API');
+  registerSessionHandlers(app, {
+    backend,
+    titleStore,
+    sessions,
+    getClient: () => client,
+    setClientCapabilities: (capabilities) => { clientCapabilities = capabilities; },
+    notify,
+    attachSession,
+    requireAbsoluteCwd,
+    requireSession,
+    agentInfo: options.agentInfo,
+    configOptionsFromInfo,
+    applyInitialConfig: (state, raw) => applyInitialConfig(backend, state, raw),
   });
 
   app.onRequest('session/prompt', async (context) => {

@@ -281,8 +281,8 @@ const kernelOptions = setupMode
       ...(selected === undefined ? {} : { selectedModel: selected }),
       ...(initialEffort === undefined ? {} : { initialEffort }),
       ...(backgroundTaskMaxPerSession === undefined ? {} : { backgroundTaskMaxPerSession }),
-      onModelChange: (choice: ModelChoice, effort: string | null | undefined, contextWindow: number) =>
-        void onModelChange?.(choice, effort, contextWindow),
+      // ACP selections stay in the session log, not the operator settings file.
+      ...(acpMode ? {} : { onModelChange: (choice: ModelChoice, effort: string | null | undefined, contextWindow: number) => void onModelChange?.(choice, effort, contextWindow) }),
       onCompactionRatioChange: (ratio: number) => void rememberCompactionRatio(settingsFile)(ratio),
       ...(onAutoCompactChange === undefined ? {} : { onAutoCompactChange }),
     };

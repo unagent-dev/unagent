@@ -1,4 +1,4 @@
-import type { SessionEvent, ToolResult, TurnOutcome } from '@unagent/contracts';
+import type { PendingUserInput, SessionEvent, ToolResult, TurnOutcome } from '@unagent/contracts';
 import type { SessionUpdate } from '@unagent/kernel';
 import type { SessionUpdate as AcpSessionUpdate } from '@agentclientprotocol/sdk';
 import {
@@ -20,9 +20,21 @@ export interface ApprovalRequestedEvent {
 export interface AcpProjectorHandlers {
   notify(update: AcpSessionUpdate): Promise<void> | void;
   requestApproval(event: ApprovalRequestedEvent): Promise<void>;
+  requestUserInput(event: PendingUserInput): Promise<void>;
   onTurnStarted(turnId: string, inputIds: readonly string[]): void;
   onTurnCompleted(turnId: string, outcome: TurnOutcome): void;
 }
+
+interface ReplayState {
+  latestUsage?: { input: number; output: number };
+  pendingInputs: Map<string, PendingUserInput>;
+}
+
+const updateReplayState = (event: SessionEvent, state: ReplayState): void => {
+  if (event.type === 'model/usage') state.latestUsage = event.usage;
+  if (event.type === 'user-input/requested') state.pendingInputs.set(event.requestId, event);
+  if (event.type === 'user-input/resolved') state.pendingInputs.delete(event.requestId);
+};
 
 export class AcpProjector {
   private chain: Promise<void> = Promise.resolve();
@@ -30,7 +42,7 @@ export class AcpProjector {
 
   private readonly sessionId: string;
   private readonly handlers: AcpProjectorHandlers;
-  private readonly contextLimit?: number;
+  private contextLimit?: number;
 
   constructor(sessionId: string, handlers: AcpProjectorHandlers, contextLimit?: number) {
     this.sessionId = sessionId;
@@ -59,7 +71,10 @@ export class AcpProjector {
   }
 
   async replay(events: readonly SessionEvent[]): Promise<void> {
+    const state: ReplayState = { pendingInputs: new Map() };
     for (const event of events) {
+      if (event.type === 'model/changed') this.contextLimit = event.contextWindow;
+      updateReplayState(event, state);
       if (event.type === 'input/accepted' && event.intent !== 'notification') {
         await this.handlers.notify({
           sessionUpdate: 'user_message_chunk',
@@ -79,6 +94,12 @@ export class AcpProjector {
       }
     }
     await this.drain();
+    if (state.latestUsage !== undefined) {
+      await this.handlers.notify(usageUpdate(state.latestUsage, this.contextLimit));
+    }
+    for (const request of state.pendingInputs.values()) {
+      await this.handlers.requestUserInput(request);
+    }
   }
 
   private async process(update: SessionUpdate): Promise<void> {
@@ -111,6 +132,9 @@ export class AcpProjector {
         break;
       case 'turn/completed':
         this.handlers.onTurnCompleted(event.turnId, event.outcome);
+        break;
+      case 'model/changed':
+        this.contextLimit = event.contextWindow;
         break;
       case 'model/usage':
         await this.handlers.notify(usageUpdate(event.usage, this.contextLimit));
@@ -145,6 +169,9 @@ export class AcpProjector {
           name: event.name,
           args: event.args,
         });
+        break;
+      case 'user-input/requested':
+        await this.handlers.requestUserInput({ ...event });
         break;
       default:
         break;
