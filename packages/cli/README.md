@@ -185,6 +185,13 @@ Agent**, which edits `~/.jetbrains/acp.json`:
 }
 ```
 
+### T3 Code / Mewtwo
+
+In **Settings → Providers → Add provider → Show more → Local ACP command**, set
+the executable to `unagent` (prefer its absolute path) and add one argument row
+`acp`. T3 may send a hybrid ACP v2-versioned initialize request; unAgent
+answers with its stable v1 response shape and T3 continues over v1 methods.
+
 ### Other clients and SSH
 
 Any ACP v1 client that supports custom agents can usually be configured with
