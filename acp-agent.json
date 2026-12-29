@@ -27,7 +27,7 @@
   "registryDraft": {
     "id": "unagent",
     "name": "unAgent",
-    "version": "0.3.13",
+    "version": "0.3.14",
     "description": "Local-first, plugin-based terminal coding agent with a shared daemon, durable sessions, tools, approvals and MCP support.",
     "repository": "https://github.com/unagent-dev/unagent",
     "website": "https://github.com/unagent-dev/unagent",
