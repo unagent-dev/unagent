@@ -107,11 +107,40 @@ const runUpdateCli = async (argv: string[]): Promise<number> => {
   return 0;
 };
 
-if (process.argv[2] === 'daemon') {
+if (process.argv[2] === 'acp') {
+  if (!existsSync(daemonEntry)) {
+    console.error('unagent: daemon entry not found: ' + daemonEntry);
+    process.exit(1);
+  }
+  const child = spawn(process.execPath, [daemonEntry, '--acp', ...process.argv.slice(3)], {
+    stdio: 'inherit',
+    env,
+  });
+  const forwardAcpSignal = (signal: NodeJS.Signals): void => {
+    try {
+      child.kill(signal);
+    } catch {
+      // The child has already exited.
+    }
+  };
+  process.on('SIGINT', () => forwardAcpSignal('SIGINT'));
+  process.on('SIGTERM', () => forwardAcpSignal('SIGTERM'));
+  child.on('error', (error) => {
+    console.error('unagent: failed to start ACP server: ' + (error?.message ?? String(error)));
+    process.exit(1);
+  });
+  child.on('exit', (code, signal) => {
+    if (signal) {
+      process.kill(process.pid, signal);
+      return;
+    }
+    process.exit(code ?? 0);
+  });
+} else if (process.argv[2] === 'daemon') {
   const code = await runDaemonCli(process.argv.slice(3));
   process.exit(code);
 }
-if (process.argv[2] === 'update') {
+else if (process.argv[2] === 'update') {
   const code = await runUpdateCli(process.argv.slice(3));
   process.exit(code);
 } else {

@@ -1,0 +1,51 @@
+{
+  "name": "unAgent",
+  "description": "Local-first, plugin-based terminal coding agent with a shared daemon, durable sessions, tools, approvals and MCP support.",
+  "repository": "https://github.com/unagent-dev/unagent",
+  "commands": [
+    {
+      "name": "acp-stdio",
+      "executable": "unagent",
+      "args": [
+        "acp"
+      ],
+      "transport": "stdio",
+      "description": "Start the ACP v1 stdio server; the default mode hosts a local kernel, while --socket bridges a shared daemon."
+    },
+    {
+      "name": "acp-stdio-private-socket",
+      "executable": "unagent",
+      "args": [
+        "acp",
+        "--socket",
+        "/absolute/path/to/daemon.sock"
+      ],
+      "transport": "stdio",
+      "description": "Start the ACP adapter against a private daemon socket."
+    }
+  ],
+  "registryDraft": {
+    "id": "unagent",
+    "name": "unAgent",
+    "version": "0.3.13",
+    "description": "Local-first, plugin-based terminal coding agent with a shared daemon, durable sessions, tools, approvals and MCP support.",
+    "repository": "https://github.com/unagent-dev/unagent",
+    "website": "https://github.com/unagent-dev/unagent",
+    "authors": [
+      "Ryan Xiang <ryanxiang777@gmail.com>"
+    ],
+    "license": "MIT",
+    "license_url": "https://github.com/unagent-dev/unagent/blob/main/LICENSE",
+    "distribution": {
+      "npx": {
+        "package": "@unagent/cli",
+        "args": [
+          "acp"
+        ]
+      }
+    }
+  },
+  "status": "draft-local-only",
+  "submitted": false,
+  "notes": "Draft metadata prepared for ACP Registry evaluation. It has not been submitted. Verify the official registry schema, distribution archive/package and icon before submission, and decide how ACP authentication requirements will be met."
+}

@@ -7,6 +7,12 @@ plugins) that the TUI talks to over a newline-delimited JSON-RPC socket.
 
 > Status: early. The npm artifact currently ships the native TUI binary for the
 > platform it was built on (used here to simulate packaging locally).
+>
+> **ACP support is being prepared on `feat/acp-agent`.** The working tree now
+> routes `unagent acp` to an in-process ACP backend; `unagent acp --socket
+> <path>` bridges a shared daemon. This is unreleased work-in-progress. See the
+> [ACP Agent guide](../../.agents/domains/acp-agent.md) for protocol mapping,
+> limitations and client setup.
 
 ## Install
 
@@ -30,6 +36,7 @@ unagent resume [session-id]
 unagent daemon start [--socket <path>] [--data-dir <path>]
 unagent daemon stop [--force] [--socket <path>] [--data-dir <path>]
 unagent daemon restart [--force] [--socket <path>] [--data-dir <path>]
+unagent acp [--socket <path>]
 unagent update [--source auto|github|package-manager] [--version <version>] [--force-restart]
 unagent-daemon [--version] [--data-dir <path>] [--socket <path>] [--settings <path>] [--profile <path>]
 ```
@@ -46,6 +53,7 @@ Run `unagent --help` for the built-in summary. For headless or embedded clients 
 | `--pick-session` | flag | off | Before entering the TUI, show a numbered list of resumable sessions for the current cwd (`session.list`) and choose one. Typing a number, an id prefix, or pressing Enter (newest) selects it. |
 | `--no-daemon` | flag | off | Run an **independent ephemeral** app server over stdio instead of the shared daemon. The server is private to this TUI and exits when it exits; it does not use or start `$UNAGENT_HOME/daemon.sock`. Without this flag (default), the TUI ensures the shared daemon is running and connects to it. |
 | `--server-mode <auto\|stdio\|shared>` | string | `auto` | Routing override. `auto` ensures the shared daemon and connects directly (the default); `stdio` is the same ephemeral server as `--no-daemon`; `shared` connects only to an already-running daemon and errors if none is reachable. Also honored via `UNAGENT_SERVER_MODE` for the standalone `app-proxy`. |
+| `acp [--socket <path>]` | subcommand | — | **Work in progress.** Run the ACP v1 stdio JSON-RPC server for Zed, JetBrains and other ACP clients. Default mode hosts a local kernel; `--socket <path>` bridges an already-running shared daemon. The server writes only ACP frames to stdout and diagnostics to stderr. |
 | `--yolo` | flag | off | Start a new session in **sandboxed autonomy**: `approval.mode = "allow-all"` (no prompts) with the shell OS sandbox **on** and file tools confined to the workspace (`fsScope = "workspace"`). Network follows `[sandbox].network` (default off). The critical-path `rm` guard still asks. Ephemeral; does not edit settings. This is the Claude-recommended yolo inside a boundary. |
 | `--yolo-full`, `--dangerously-skip-permissions` | flag | off | Full bare-metal yolo: `allow-all` with no shell sandbox and whole-machine file/shell access (Claude `bypassPermissions` parity). Use only in a container/VM or trusted host. |
 | `-h`, `--help` | flag | — | Print usage and exit. |
@@ -95,6 +103,10 @@ unagent --yolo-full
 # Use a private socket/pipe
 unagent --socket /tmp/my-unagent.sock
 
+# Work-in-progress ACP v1 stdio server (for Zed/JetBrains/custom ACP clients)
+unagent acp
+unagent acp --socket /tmp/my-unagent.sock
+
 # Update with the same package manager that installed unagent
 unagent update
 
@@ -108,6 +120,97 @@ the marker still use runtime channel detection, and standalone layouts are
 recognized under `~/.unAgent/standalone/current`. GitHub updates require npm on
 PATH to install runtime dependencies into a private prefix; they do not use
 the global npm prefix or run npm lifecycle hooks.
+
+## ACP clients (Zed, JetBrains, SSH)
+
+ACP lets an editor drive unAgent as a coding agent. It is different from MCP
+(which connects an agent to tools/data) and from the internal unAgent daemon
+socket (the versioned JSON-RPC used by the TUI). Default `unagent acp` hosts an
+in-process kernel using your normal settings and session store. Passing
+`--socket <path>` makes it a thin bridge to an already-running shared daemon.
+Model calls, tools, JSONL history and approval policy remain inside unAgent.
+
+First configure model access:
+
+```sh
+command -v unagent   # use this absolute path in GUI client configs
+```
+
+To share a running TUI/daemon, start it explicitly and pass its socket:
+
+```sh
+unagent daemon start
+unagent acp --socket "$HOME/.unAgent/daemon.sock"
+```
+
+### Zed
+
+Add a custom agent under **Agent Settings → External Agents → Add Custom
+Agent**:
+
+```json
+{
+  "agent_servers": {
+    "unAgent": {
+      "type": "custom",
+      "command": "/absolute/path/to/unagent",
+      "args": ["acp"],
+      "env": {}
+    }
+  }
+}
+```
+
+### JetBrains AI Assistant
+
+Open **Settings | Tools | AI Assistant | Agents**, or AI Chat → **Add Custom
+Agent**, which edits `~/.jetbrains/acp.json`:
+
+```json
+{
+  "agent_servers": {
+    "unAgent": {
+      "command": "/absolute/path/to/unagent",
+      "args": ["acp"],
+      "env": {}
+    }
+  }
+}
+```
+
+### Other clients and SSH
+
+Any ACP v1 client that supports custom agents can usually be configured with
+executable `unagent` and args `["acp"]`. On a remote host, configure the
+remote absolute path if the editor runs there. If the client launches commands
+locally, use SSH without a PTY:
+
+```json
+{
+  "command": "ssh",
+  "args": ["-T", "dev", "/absolute/remote/path/unagent acp"]
+}
+```
+
+To bridge a remote shared daemon, add its socket argument:
+
+```json
+{
+  "command": "ssh",
+  "args": [
+    "-T",
+    "dev",
+    "/absolute/remote/path/unagent acp --socket /home/you/.unAgent/daemon.sock"
+  ]
+}
+```
+
+Use `ssh -T`, not `ssh -t`, because a PTY can corrupt JSON-RPC frames. The current
+adapter does not map ACP `additionalDirectories` yet; approvals and sandbox
+enforcement stay in unAgent. Full method mapping, limitations, security notes
+and the Registry metadata draft are in the
+[ACP Agent guide](../../.agents/domains/acp-agent.md) and
+[`acp-agent.json`](../../acp-agent.json).
 
 ### cwd precedence
 

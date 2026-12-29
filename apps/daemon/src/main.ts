@@ -11,6 +11,7 @@ import { agentCatalog } from './agent-settings.ts';
 import { selectedModel } from './model-settings.ts';
 import { startServer } from './server.ts';
 import { startStdioServer } from './stdio-server.ts';
+import { runAcpBridge, runAcpLocal } from './acp/acp-entry.ts';
 import { applyEnvOverrides, loadSettings, type Settings } from './settings.ts';
 import { restartRequiredSettingsHash } from './settings-policy.ts';
 import { sessionConfigFromSettings } from './session-settings.ts';
@@ -33,6 +34,7 @@ const { values } = parseArgs({
     socket: { type: 'string' },
     profile: { type: 'string' },
     stdio: { type: 'boolean' },
+    acp: { type: 'boolean' },
     settings: { type: 'string' },
     version: { type: 'boolean' },
   },
@@ -52,6 +54,7 @@ const exitWith = (message: string): never => {
 const home = unagentHome();
 const dataDir = resolve(values['data-dir'] ?? home);
 const stdioMode = values.stdio === true;
+const acpMode = values.acp === true;
 const socketPath = resolve(values.socket ?? socketEndpoint(dataDir));
 const settingsFile = resolve(values.settings ?? settingsPath(home));
 
@@ -67,7 +70,7 @@ try {
   console.warn(`unagent-daemon: ignoring invalid proxy configuration: ${error instanceof Error ? error.message : String(error)}`);
 }
 
-if (stdioMode) {
+if (stdioMode || acpMode) {
   const safeStringify = (value: unknown): string => {
     try { return typeof value === 'string' ? value : JSON.stringify(value); } catch { return String(value); }
   };
@@ -78,6 +81,8 @@ if (stdioMode) {
   console.info = (...args: unknown[]) => writeStderr(args);
   console.debug = (...args: unknown[]) => writeStderr(args);
 }
+
+if (acpMode && values.socket !== undefined) await runAcpBridge(socketPath, await resolveCliVersion());
 
 /** Startup defaults. New sessions additionally re-read the few operator limits that are safe to scope per session. */
 let startupSessionConfig: Partial<SessionConfig> = {};
@@ -302,7 +307,7 @@ const repoRoot = fileURLToPath(new URL('../../..', import.meta.url));
 const build = await computeBuildId(repoRoot);
 const version = await resolveCliVersion();
 let stopping = false;
-const shutdown = async (signal: string, server?: { close(): Promise<void> }): Promise<void> => {
+const shutdown = async (signal: string, server?: { close(): void | Promise<void> }): Promise<void> => {
   if (stopping) return;
   stopping = true;
   console.error(`unagent-daemon: ${signal}, shutting down`);
@@ -323,13 +328,10 @@ const control = {
   ...(setupMode ? { setup: setupController } : {}),
 };
 
-if (stdioMode) {
-  startStdioServer(kernel, control);
+if (stdioMode || acpMode) {
+  if (acpMode) await runAcpLocal(kernel, version, shutdown);
+  startStdioServer(kernel, control, undefined, (reason) => void shutdown(reason));
   console.error(`unagent app-server stdio ready (build ${build}, pid ${process.pid})`);
-  process.on('SIGTERM', () => void shutdown('SIGTERM'));
-  process.on('SIGINT', () => void shutdown('SIGINT'));
-  process.stdin.on('end', () => void shutdown('stdin closed'));
-  // Keep the stdio transport open while stdin is alive.
   await new Promise<void>(() => undefined);
 } else {
   const server = await startServer(kernel, socketPath, control).catch(async (error: unknown) => {
