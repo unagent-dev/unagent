@@ -212,11 +212,15 @@ export class CommandBus {
     return this.sessions.counts();
   }
 
-  /** Checks the admin grant and that no turn is running; the caller performs the actual shutdown. */
-  canShutdown(principal: Principal): { accepted: boolean; activeTurns: number } {
+  /**
+   * Checks the admin grant and that no turn is running; the caller performs
+   * the actual shutdown. `force` interrupts running turns: their logs recover
+   * as interrupted on the next start, so an operator may override the guard.
+   */
+  canShutdown(principal: Principal, options: { force?: boolean } = {}): { accepted: boolean; activeTurns: number } {
     this.require(principal, 'device.admin');
     const { activeTurns } = this.sessions.counts();
-    return { accepted: activeTurns === 0, activeTurns };
+    return { accepted: options.force === true || activeTurns === 0, activeTurns };
   }
 
   /** First responder wins; a late or unknown response is rejected with approval_not_pending. */

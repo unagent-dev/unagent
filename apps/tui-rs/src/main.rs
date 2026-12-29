@@ -160,10 +160,11 @@ fn connect_proxy_runtime(
 fn establish_runtime(
     mode: host::ServerMode,
     socket_path: &str,
+    progress: bool,
 ) -> Result<(RpcReader, RpcWriter, Option<host::ProxyProcess>), String> {
     match mode {
         host::ServerMode::Auto => {
-            daemon::ensure_daemon(socket_path)?;
+            daemon::ensure_daemon(socket_path, progress)?;
             let (reader, writer) = connect_socket_runtime(socket_path)
                 .map_err(|error| format!("cannot connect to daemon at {socket_path}: {error}"))?;
             Ok((reader, writer, None))
@@ -224,7 +225,7 @@ fn spawn_reconnect(
     thread::spawn(move || loop {
         let attempt = (|| {
             let (mut reader, mut writer, _proxy) =
-                establish_runtime(server_mode, &socket_path).ok()?;
+                establish_runtime(server_mode, &socket_path, false).ok()?;
             rpc::initialize(&mut reader, &mut writer).ok()?;
             let session = if session_id.is_empty() {
                 None
@@ -315,7 +316,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let server_mode = host::ServerMode::parse(cli.server_mode.as_deref(), cli.no_daemon);
     let (mut reader, mut writer, runtime_proxy) =
-        establish_runtime(server_mode, &socket_path).map_err(io::Error::other)?;
+        establish_runtime(server_mode, &socket_path, true).map_err(io::Error::other)?;
     // Keep the ephemeral stdio proxy (--no-daemon) alive for the whole session.
     // For Auto/Shared this is None and the TUI talks to the shared daemon directly.
     let _runtime_proxy = runtime_proxy;
@@ -348,7 +349,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         drop(reader);
         drop(writer);
         daemon::wait_until_down(&socket_path, Duration::from_secs(8));
-        daemon::ensure_daemon(&socket_path).map_err(|message| {
+        daemon::ensure_daemon(&socket_path, true).map_err(|message| {
             io::Error::other(format!("could not restart daemon after setup: {message}"))
         })?;
         (reader, writer) = connect_socket_runtime(&socket_path).map_err(|error| {
@@ -393,7 +394,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         drop(reader);
         drop(writer);
         daemon::wait_until_down(&socket_path, Duration::from_secs(6));
-        if let Err(message) = daemon::ensure_daemon(&socket_path) {
+        if let Err(message) = daemon::ensure_daemon(&socket_path, true) {
             eprintln!("unagent: could not restart daemon: {message}");
         }
         (reader, writer) = connect_socket_runtime(&socket_path)?;
@@ -545,6 +546,10 @@ fn run(
                     app.connection_status = None;
                     reconnecting = false;
                     spawn_reader(reader, tx.clone());
+                    // Anything written to the terminal while we were disconnected
+                    // (daemon launcher progress, shell noise) lands on top of the
+                    // composer; wipe it so the reconnected frame is clean.
+                    let _ = terminal.clear();
                     dirty = true;
                 }
             }
