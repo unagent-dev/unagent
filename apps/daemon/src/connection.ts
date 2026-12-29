@@ -244,11 +244,14 @@ export class ClientConnection {
     'server.beginUpgrade': (params) => beginUpgrade(this.peer, this.control, params),
     'daemon.shutdown': (params) => {
       const attachedClients = this.attachments?.clientCount ?? 0;
+      const forced = params.force === true;
       // A non-forced request from a short-lived launcher must not kick live TUIs.
-      if (params.force !== true && attachedClients > 0) {
+      if (!forced && attachedClients > 0) {
         return { accepted: false, activeTurns: this.kernel.bus.status(this.principal).activeTurns, attachedClients };
       }
-      const result = this.kernel.bus.canShutdown(this.principal);
+      // Forced restarts also interrupt running turns; their sessions resume as
+      // interrupted on the next start, so attached TUIs reconnect to them.
+      const result = this.kernel.bus.canShutdown(this.principal, { force: forced });
       const reason = typeof params.reason === 'string' ? params.reason : 'client request';
       // Let the reply reach the client before the socket closes.
       if (result.accepted) setTimeout(() => this.control.shutdown(reason), 20);

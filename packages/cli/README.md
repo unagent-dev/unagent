@@ -60,7 +60,7 @@ Run `unagent --help` for the built-in summary. For headless or embedded clients 
 | `[session-id]` (positional) | string | — | Bare session id: equivalent to `--session <id>`. |
 | `resume [session-id]` | subcommand | — | `unagent resume` opens the session chooser; `unagent resume <id>` resumes that id directly. |
 | `daemon start` | subcommand | — | Start the shared daemon detached if it is not already listening; idempotent (`already running` exits 0). Supports `--socket` and `--data-dir`. |
-| `daemon stop` | subcommand | — | Ask the running daemon to shut down gracefully. If no daemon is listening, exits successfully. Attached TUI clients block stopping unless `--force`; active turns always block it. |
+| `daemon stop` | subcommand | — | Ask the running daemon to shut down gracefully. If no daemon is listening, exits successfully. Attached TUI clients and active turns block stopping unless `--force`; a forced stop interrupts running turns (they resume as interrupted) and attached TUIs reconnect to their session. |
 | `daemon restart` | subcommand | — | Stop the running daemon when needed, then start the current CLI's bundled daemon and wait until it accepts RPC connections. Also starts a stopped daemon. Supports `--force`, `--socket`, and `--data-dir`. |
 | `update` | subcommand | — | Update through the original install channel. `auto` uses the postinstall manifest and saved `~/.unAgent/install.json`, then falls back to PATH/shim detection; package-manager installs call npm/pnpm/yarn/bun, while standalone installs download the GitHub Release. Supports `--source github|package-manager`, `--version`, `--force-restart`, and `--wait`. |
 
@@ -92,7 +92,7 @@ unagent --no-daemon
 unagent daemon start
 unagent daemon stop
 unagent daemon restart
-unagent daemon stop --force   # allowed only when no turn is active
+unagent daemon stop --force   # interrupts running turns; TUIs reconnect to their session
 
 # One-command sandboxed autonomy (no prompts, shell/files stay in the workspace)
 unagent --yolo
@@ -120,6 +120,13 @@ the marker still use runtime channel detection, and standalone layouts are
 recognized under `~/.unAgent/standalone/current`. GitHub updates require npm on
 PATH to install runtime dependencies into a private prefix; they do not use
 the global npm prefix or run npm lifecycle hooks.
+
+Without `--version`, "latest" is resolved on the channel that installs it: a
+package-manager install reads its npm registry (`npm view @unagent/cli
+version`, so mirrors and `.npmrc` apply), a standalone install reads GitHub
+Releases. There is no cross-channel fallback, so a GitHub outage (rate limit,
+missing proxy) never blocks an npm/pnpm/yarn/bun update, and a standalone
+update fails instead of installing a version resolved somewhere else.
 
 ## ACP clients (Zed, JetBrains, SSH)
 

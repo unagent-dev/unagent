@@ -147,8 +147,8 @@ const stopRunningDaemon = async (
       (result.attachedClients ?? 0) > 0 ? `${result.attachedClients ?? 0} attached client(s)` : undefined,
     ].filter((reason): reason is string => reason !== undefined);
     console.error(`unagent: daemon shutdown declined: ${reasons.join(', ') || 'daemon is busy'}.`);
-    if (result.activeTurns === 0 && (result.attachedClients ?? 0) > 0) {
-      console.error('unagent: use --force to stop it despite attached clients; active turns must finish first.');
+    if (options.force !== true) {
+      console.error('unagent: use --force to stop it anyway; attached clients reconnect and interrupted turns resume as interrupted.');
     }
     return false;
   }
