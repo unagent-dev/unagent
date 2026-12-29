@@ -33,6 +33,16 @@ describe('ACP mappers', () => {
     ]);
   });
 
+  it('infers stdio/http when ACP omits the optional type and env/header fields', () => {
+    expect(mcpServersFromAcp([
+      { name: 't3', command: '/bin/echo', args: ['hi'] },
+      { name: 'remote', url: 'https://example.test/mcp' },
+    ])).toEqual([
+      { name: 't3', config: { type: 'stdio', command: '/bin/echo', args: ['hi'], env: {} } },
+      { name: 'remote', config: { type: 'http', url: 'https://example.test/mcp', headers: {} } },
+    ]);
+  });
+
   it('rejects SSE because unAgent only supports stdio and HTTP', () => {
     expect(() => mcpServersFromAcp([{ name: 'sse', type: 'sse', url: 'https://example.test', headers: [] }]))
       .toThrow(/SSE/);
