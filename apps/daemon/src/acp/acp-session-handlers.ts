@@ -7,6 +7,7 @@ import {
 } from '@agentclientprotocol/sdk';
 import { realpathSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
+import { applyConfigOption } from './acp-config.ts';
 import type { AcpBackend } from './acp-backend.ts';
 import type { AcpTitleStore } from './acp-titles.ts';
 import type { AcpSessionState } from './acp-server.ts';
@@ -28,6 +29,29 @@ const sameCwd = (left: string, right: string): boolean => {
 };
 
 export const MODEL_CONFIG_ID = 'model';
+export const EFFORT_CONFIG_ID = 'effort';
+
+export const effortConfigOption = (
+  levels: string[] | undefined,
+  currentEffort: string | null | undefined,
+): SessionConfigOption | undefined => {
+  if (levels === undefined || levels.length === 0) return undefined;
+  const options = [
+    { value: 'default', name: 'Default' },
+    ...levels.map((level) => ({ value: level, name: level })),
+  ];
+  const current = currentEffort ?? 'default';
+  const currentValue = options.some((option) => option.value === current) ? current : 'default';
+  return {
+    id: EFFORT_CONFIG_ID,
+    name: 'Reasoning Effort',
+    description: 'Model reasoning effort for this session.',
+    category: 'thought_level',
+    type: 'select',
+    currentValue,
+    options,
+  };
+};
 
 export const modelConfigOption = (
   models: { value: string; name: string; description?: string }[] | undefined,
@@ -132,6 +156,7 @@ app.onRequest('initialize', async (context) => {
     const cwd = requireAbsoluteCwd(context.params.cwd);
     const info = await backend.createSession(cwd, hostFromSessionParams(context.params as unknown));
     const state = attachSession(info.sessionId, cwd, info.contextLimit, configOptionsFromInfo(info));
+    state.currentModel = info.currentModel;
     await applyInitialConfig(state, (context.params as { configOptions?: unknown }).configOptions);
     return { sessionId: info.sessionId, configOptions: state.configOptions };
   });
@@ -152,6 +177,7 @@ app.onRequest('initialize', async (context) => {
       hostFromSessionParams(context.params as unknown),
     );
     const state = attachSession(info.sessionId, cwd, info.contextLimit, configOptionsFromInfo(info));
+    state.currentModel = info.currentModel;
     await applyInitialConfig(state, (context.params as { configOptions?: unknown }).configOptions);
     await state.projector.replay(info.events);
     return {
@@ -204,19 +230,10 @@ app.onRequest('initialize', async (context) => {
   app.onRequest('session/set_config_option', async (context) => {
     const state = requireSession(context.params.sessionId);
     const { configId, value } = context.params;
-    if (configId !== MODEL_CONFIG_ID || typeof value !== 'string' || backend.setModel === undefined) {
-      throw RequestError.invalidParams(undefined, `unsupported config option "${String(configId)}"`);
+    if (typeof configId !== 'string' || typeof value !== 'string') {
+      throw RequestError.invalidParams(undefined, 'config option values must be strings');
     }
-    if (value === '' || value === 'default' || value === 'Default') {
-      // T3's placeholder "Default" means "use the agent's configured default".
-      return { configOptions: state.configOptions };
-    }
-    await backend.setModel(state.id, value);
-    state.configOptions = state.configOptions.map((option: SessionConfigOption) =>
-      option.id === MODEL_CONFIG_ID && option.type === 'select'
-        ? { ...option, currentValue: value }
-        : option,
-    );
+    await applyConfigOption(backend, state, configId, value);
     return { configOptions: state.configOptions };
   });
 

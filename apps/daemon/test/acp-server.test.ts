@@ -11,7 +11,7 @@ import { FakeModel, callTool, hang, say } from '@unagent/testkit';
 import { describe, expect, it } from 'vitest';
 import { provideAttachmentReader } from '../src/attachment-store.ts';
 import { LocalAcpBackend } from '../src/acp/acp-local-backend.ts';
-import { createAcpApp, modelConfigOption } from '../src/acp/acp-server.ts';
+import { createAcpApp, effortConfigOption, modelConfigOption } from '../src/acp/acp-server.ts';
 import { createAcpTitleStore } from '../src/acp/acp-titles.ts';
 import { startTestDaemon, type TestDaemon } from '../../../test/support/daemon.ts';
 
@@ -93,6 +93,12 @@ describe('ACP local server', () => {
       options: [{ value: 'relay/a', name: 'A' }, { value: 'relay/b', name: 'B' }],
     });
     expect(modelConfigOption(undefined, undefined)).toBeUndefined();
+    expect(effortConfigOption(['low', 'high', 'max'], 'max')).toMatchObject({
+      id: 'effort',
+      category: 'thought_level',
+      currentValue: 'max',
+      options: [{ value: 'default', name: 'Default' }, { value: 'low' }, { value: 'high' }, { value: 'max' }],
+    });
   });
 
   it('advertises implemented capabilities and streams a completed turn', async () => {

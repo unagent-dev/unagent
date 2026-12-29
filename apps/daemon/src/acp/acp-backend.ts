@@ -22,6 +22,8 @@ export interface AcpResumedSession {
   contextLimit?: number;
   models?: AcpModelChoice[];
   currentModel?: string;
+  effortLevels?: string[];
+  currentEffort?: string | null;
 }
 
 export interface AcpHostOptions {
@@ -36,7 +38,11 @@ export interface AcpBackend {
   sessionExists(sessionId: string): Promise<boolean>;
   submit(sessionId: string, text: string, images: AcpImageInput[]): Promise<string>;
   interrupt(sessionId: string): Promise<boolean>;
-  setModel?(sessionId: string, model: string): Promise<void>;
+  setModel?(
+    sessionId: string,
+    model: string,
+    effort?: string | null,
+  ): Promise<{ effortLevels?: string[] } | void>;
   approve(
     sessionId: string,
     requestId: string,

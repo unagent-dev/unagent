@@ -193,10 +193,13 @@ servers (`{name, command, args, env}`); infer `stdio` from `command` and `http`
 from `url`, and treat omitted `env`/`headers` arrays as empty records.
 
 The adapter returns the unAgent model directory as an ACP `category: "model"`
-select config option in `session/new` and `session/load`, and supports
-`session/options` plus `session/set_config_option` for `model` in local-kernel
-mode. T3 uses this to populate its model picker; the option list is capped at
-64 entries to match T3's client limit. `session/close` interrupts active work,
+select config option in `session/new` and `session/load`, plus a
+`category: "thought_level"` effort selector when the chosen model advertises
+effort levels. It supports `session/options` and
+`session/set_config_option` for `model` and `effort` in local-kernel mode.
+T3 uses these options to populate its model/reasoning pickers; the model list
+is capped at 64 entries to match T3's client limit. ACP model/effort changes are
+session-scoped and do not rewrite `settings.toml` in local ACP mode. `session/close` interrupts active work,
 unsubscribes projectors, and frees the ACP session mapping. `session/list`
 normalizes `/tmp` vs `/private/tmp`-style cwd aliases via `realpath`.
 

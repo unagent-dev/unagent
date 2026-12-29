@@ -9,8 +9,12 @@ import { isAbsolute } from 'node:path';
 import type { TurnOutcome } from '@unagent/contracts';
 import type { SessionUpdate as KernelSessionUpdate } from '@unagent/kernel';
 import { createAcpTitleStore, type AcpTitleStore } from './acp-titles.ts';
-import { MODEL_CONFIG_ID, modelConfigOption, registerSessionHandlers } from './acp-session-handlers.ts';
-export { modelConfigOption } from './acp-session-handlers.ts';
+import {
+  applyInitialConfig,
+  configOptionsFromInfo,
+} from './acp-config.ts';
+import { registerSessionHandlers } from './acp-session-handlers.ts';
+export { effortConfigOption, modelConfigOption } from './acp-config.ts';
 import { AcpProjector, type ApprovalRequestedEvent } from './acp-projector.ts';
 import type { AcpBackend } from './acp-backend.ts';
 import {
@@ -38,6 +42,7 @@ interface TurnRecord {
 export interface AcpSessionState {
   id: string;
   cwd: string;
+  currentModel?: string;
   configOptions: SessionConfigOption[];
   projector: AcpProjector;
   unsubscribe: () => void;
@@ -184,35 +189,6 @@ export const createAcpApp = (backend: AcpBackend, options: AcpAppOptions) => {
     return undefined;
   };
 
-  const configOptionsFromInfo = (info: {
-    models?: { value: string; name: string; description?: string }[];
-    currentModel?: string;
-  }): SessionConfigOption[] => {
-    const model = modelConfigOption(info.models, info.currentModel);
-    return model === undefined ? [] : [model];
-  };
-
-  const applyInitialConfig = async (state: AcpSessionState, raw: unknown): Promise<void> => {
-    if (!Array.isArray(raw)) return;
-    for (const entry of raw) {
-      if (entry === null || typeof entry !== 'object') continue;
-      const configId = (entry as { configId?: unknown }).configId;
-      const value = (entry as { value?: unknown }).value;
-      if (configId !== MODEL_CONFIG_ID || typeof value !== 'string' || backend.setModel === undefined) continue;
-      if (value === '' || value === 'default' || value === 'Default') continue;
-      try {
-        await backend.setModel(state.id, value);
-        state.configOptions = state.configOptions.map((option) =>
-          option.id === MODEL_CONFIG_ID && option.type === 'select'
-            ? { ...option, currentValue: value }
-            : option,
-        );
-      } catch {
-        // ACP ignores unknown or currently unavailable config values.
-      }
-    }
-  };
-
   registerSessionHandlers(app, {
     backend,
     titleStore,
@@ -224,7 +200,7 @@ export const createAcpApp = (backend: AcpBackend, options: AcpAppOptions) => {
     requireSession,
     agentInfo: options.agentInfo,
     configOptionsFromInfo,
-    applyInitialConfig,
+    applyInitialConfig: (state, raw) => applyInitialConfig(backend, state, raw),
   });
 
   app.onRequest('session/prompt', async (context) => {

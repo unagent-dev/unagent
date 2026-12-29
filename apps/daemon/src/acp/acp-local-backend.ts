@@ -13,18 +13,32 @@ export class LocalAcpBackend implements AcpBackend {
   }
 
   private modelInfo(session: {
-    models(): readonly { name: string; description: string; info?: { id?: string; displayName?: string } }[];
+    models(): readonly {
+      name: string;
+      description: string;
+      info?: { id?: string; displayName?: string; effortLevels?: readonly string[] };
+    }[];
     modelName(): string;
-  }): { models: AcpModelChoice[]; currentModel?: string } {
-    const models = session.models().map((choice) => ({
+    reasoningEffort(): string | null | undefined;
+  }): {
+    models: AcpModelChoice[];
+    currentModel?: string;
+    effortLevels?: string[];
+    currentEffort?: string | null;
+  } {
+    const choices = session.models();
+    const models = choices.map((choice) => ({
       value: choice.name,
       name: choice.info?.displayName ?? choice.info?.id ?? choice.name,
       ...(choice.description ? { description: choice.description } : {}),
     }));
     const current = session.modelName();
+    const currentChoice = choices.find((choice) => choice.name === current);
     return {
       models,
       currentModel: models.some((model) => model.value === current) ? current : models[0]?.value,
+      effortLevels: currentChoice?.info?.effortLevels ? [...currentChoice.info.effortLevels] : undefined,
+      currentEffort: session.reasoningEffort(),
     };
   }
 
@@ -78,9 +92,15 @@ export class LocalAcpBackend implements AcpBackend {
     return this.kernel.bus.interrupt(this.principal, sessionId as SessionId);
   }
 
-  async setModel(sessionId: string, model: string): Promise<void> {
+  async setModel(
+    sessionId: string,
+    model: string,
+    effort?: string | null,
+  ): Promise<{ effortLevels?: string[] }> {
     const session = this.kernel.bus.read(this.principal, sessionId as SessionId);
-    await session.setModel(model, 'acp');
+    await session.setModel(model, 'acp', effort === undefined ? null : effort);
+    const choice = session.models().find((item) => item.name === model);
+    return { effortLevels: choice?.info?.effortLevels ? [...choice.info.effortLevels] : undefined };
   }
 
   async approve(
