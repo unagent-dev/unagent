@@ -192,6 +192,14 @@ T3's ACP v1 MCP server entries may omit the `type` discriminator for stdio
 servers (`{name, command, args, env}`); infer `stdio` from `command` and `http`
 from `url`, and treat omitted `env`/`headers` arrays as empty records.
 
+The adapter returns the unAgent model directory as an ACP `category: "model"`
+select config option in `session/new` and `session/load`, and supports
+`session/options` plus `session/set_config_option` for `model` in local-kernel
+mode. T3 uses this to populate its model picker; the option list is capped at
+64 entries to match T3's client limit. `session/close` interrupts active work,
+unsubscribes projectors, and frees the ACP session mapping. `session/list`
+normalizes `/tmp` vs `/private/tmp`-style cwd aliases via `realpath`.
+
 If T3 Server does not inherit the shell `PATH`, set its provider environment
 `PATH` to include the Node and pnpm bin directories, or configure the
 executable as the absolute Node binary and pass the absolute `daemon.mjs --acp`

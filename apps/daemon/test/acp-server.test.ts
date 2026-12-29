@@ -11,7 +11,7 @@ import { FakeModel, callTool, hang, say } from '@unagent/testkit';
 import { describe, expect, it } from 'vitest';
 import { provideAttachmentReader } from '../src/attachment-store.ts';
 import { LocalAcpBackend } from '../src/acp/acp-local-backend.ts';
-import { createAcpApp } from '../src/acp/acp-server.ts';
+import { createAcpApp, modelConfigOption } from '../src/acp/acp-server.ts';
 import { createAcpTitleStore } from '../src/acp/acp-titles.ts';
 import { startTestDaemon, type TestDaemon } from '../../../test/support/daemon.ts';
 
@@ -81,6 +81,20 @@ const writeTool = {
 
 
 describe('ACP local server', () => {
+  it('builds a model select option from the session model directory', () => {
+    expect(modelConfigOption([
+      { value: 'relay/a', name: 'A', description: 'fast' },
+      { value: 'relay/b', name: 'B' },
+    ], 'relay/b')).toMatchObject({
+      id: 'model',
+      category: 'model',
+      type: 'select',
+      currentValue: 'relay/b',
+      options: [{ value: 'relay/a', name: 'A' }, { value: 'relay/b', name: 'B' }],
+    });
+    expect(modelConfigOption(undefined, undefined)).toBeUndefined();
+  });
+
   it('advertises implemented capabilities and streams a completed turn', async () => {
     const harness = await startAcp(new FakeModel([say('hello')]));
     try {
@@ -104,6 +118,7 @@ describe('ACP local server', () => {
 
       const created = await harness.connection.agent.request('session/new', { cwd: testCwd, mcpServers: [] });
       expect(created.sessionId).toMatch(/^[A-Za-z0-9._:-]+$/);
+      expect(Array.isArray(created.configOptions)).toBe(true);
       const result = await harness.connection.agent.request('session/prompt', {
         sessionId: created.sessionId,
         prompt: [{ type: 'text', text: 'hi' }],
@@ -193,6 +208,8 @@ describe('ACP local server', () => {
         prompt: [{ type: 'text', text: 'again' }],
       });
       expect(second.stopReason).toBe('end_turn');
+
+      await harness.connection.agent.request('session/close', { sessionId: created.sessionId });
 
       await expect(harness.connection.agent.request('session/delete', { sessionId: created.sessionId }))
         .rejects.toMatchObject({ code: -32601 });

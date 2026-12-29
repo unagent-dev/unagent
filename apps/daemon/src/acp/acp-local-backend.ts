@@ -2,7 +2,7 @@ import { localPrincipal, type Kernel, type Principal, type SessionUpdate } from 
 import type { ApprovalScope, RequestId, SessionEvent, SessionId, SessionSummary } from '@unagent/contracts';
 import { putAttachment } from '../attachment-rpc.ts';
 import type { AcpImageInput } from './acp-mapper.ts';
-import type { AcpBackend, AcpHostOptions, AcpResumedSession } from './acp-backend.ts';
+import type { AcpBackend, AcpHostOptions, AcpModelChoice, AcpResumedSession } from './acp-backend.ts';
 
 export class LocalAcpBackend implements AcpBackend {
   private readonly principal: Principal = localPrincipal('acp');
@@ -12,6 +12,22 @@ export class LocalAcpBackend implements AcpBackend {
     this.kernel = kernel;
   }
 
+  private modelInfo(session: {
+    models(): readonly { name: string; description: string; info?: { id?: string; displayName?: string } }[];
+    modelName(): string;
+  }): { models: AcpModelChoice[]; currentModel?: string } {
+    const models = session.models().map((choice) => ({
+      value: choice.name,
+      name: choice.info?.displayName ?? choice.info?.id ?? choice.name,
+      ...(choice.description ? { description: choice.description } : {}),
+    }));
+    const current = session.modelName();
+    return {
+      models,
+      currentModel: models.some((model) => model.value === current) ? current : models[0]?.value,
+    };
+  }
+
   async createSession(cwd: string, host?: AcpHostOptions): Promise<AcpResumedSession> {
     const session = await this.kernel.bus.create(this.principal, cwd, host);
     return {
@@ -19,6 +35,7 @@ export class LocalAcpBackend implements AcpBackend {
       cwd: session.cwd,
       events: [],
       contextLimit: session.info().contextLimit,
+      ...this.modelInfo(session),
     };
   }
 
@@ -29,6 +46,7 @@ export class LocalAcpBackend implements AcpBackend {
       cwd,
       events: [...session.log.events],
       contextLimit: session.info().contextLimit,
+      ...this.modelInfo(session),
     };
   }
 
@@ -58,6 +76,11 @@ export class LocalAcpBackend implements AcpBackend {
 
   async interrupt(sessionId: string): Promise<boolean> {
     return this.kernel.bus.interrupt(this.principal, sessionId as SessionId);
+  }
+
+  async setModel(sessionId: string, model: string): Promise<void> {
+    const session = this.kernel.bus.read(this.principal, sessionId as SessionId);
+    await session.setModel(model, 'acp');
   }
 
   async approve(

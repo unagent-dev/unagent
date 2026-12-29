@@ -191,6 +191,8 @@ In **Settings → Providers → Add provider → Show more → Local ACP command
 the executable to `unagent` (prefer its absolute path) and add one argument row
 `acp`. T3 may send a hybrid ACP v2-versioned initialize request; unAgent
 answers with its stable v1 response shape and T3 continues over v1 methods.
+The model directory is exposed as an ACP model config option so T3 can show
+the available unAgent models.
 
 ### Other clients and SSH
 

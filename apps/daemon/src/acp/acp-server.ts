@@ -1,19 +1,22 @@
-import { AgentApp, RequestError, type AgentContext, type SessionUpdate as AcpSessionUpdate } from '@agentclientprotocol/sdk';
+import {
+  AgentApp,
+  RequestError,
+  type AgentContext,
+  type SessionConfigOption,
+  type SessionUpdate as AcpSessionUpdate,
+} from '@agentclientprotocol/sdk';
 import { isAbsolute } from 'node:path';
 import type { TurnOutcome } from '@unagent/contracts';
 import type { SessionUpdate as KernelSessionUpdate } from '@unagent/kernel';
 import { createAcpTitleStore, type AcpTitleStore } from './acp-titles.ts';
+import { MODEL_CONFIG_ID, modelConfigOption, registerSessionHandlers } from './acp-session-handlers.ts';
+export { modelConfigOption } from './acp-session-handlers.ts';
 import { AcpProjector, type ApprovalRequestedEvent } from './acp-projector.ts';
 import type { AcpBackend } from './acp-backend.ts';
 import {
-  approvalFromAcp,
   approvalOptions,
   decisionFromOptionId,
-  mcpServersFromAcp,
-  normalizeTitle,
   promptFromAcpBlocks,
-  readApprovalMeta,
-  sessionInfoUpdate,
   toolKindForName,
   toolTitle,
 } from './acp-mapper.ts';
@@ -32,9 +35,10 @@ interface TurnRecord {
   outcome?: TurnOutcome;
 }
 
-interface AcpSessionState {
+export interface AcpSessionState {
   id: string;
   cwd: string;
+  configOptions: SessionConfigOption[];
   projector: AcpProjector;
   unsubscribe: () => void;
   unsubscribeAgents: () => void;
@@ -53,14 +57,6 @@ const requireAbsoluteCwd = (cwd: unknown): string => {
     throw RequestError.invalidParams(undefined, '"cwd" must be an absolute path');
   }
   return cwd;
-};
-
-const hostFromSessionParams = (params: unknown) => {
-  const raw = params as { mcpServers?: unknown; _meta?: unknown; approval?: unknown };
-  return {
-    mcpServers: mcpServersFromAcp(raw.mcpServers),
-    ...(approvalFromAcp(raw.approval) ?? readApprovalMeta(raw._meta) ?? {}),
-  };
 };
 
 export const createAcpApp = (backend: AcpBackend, options: AcpAppOptions) => {
@@ -127,10 +123,21 @@ export const createAcpApp = (backend: AcpBackend, options: AcpAppOptions) => {
     }
   };
 
-  const attachSession = (id: string, cwd: string, contextLimit?: number): AcpSessionState => {
+  const attachSession = (
+    id: string,
+    cwd: string,
+    contextLimit?: number,
+    configOptions: SessionConfigOption[] = [],
+  ): AcpSessionState => {
+    const previous = sessions.get(id);
+    if (previous !== undefined) {
+      previous.unsubscribe();
+      previous.unsubscribeAgents();
+    }
     const state: AcpSessionState = {
       id,
       cwd,
+      configOptions,
       projector: undefined as unknown as AcpProjector,
       unsubscribe: () => undefined,
       unsubscribeAgents: () => undefined,
@@ -177,86 +184,47 @@ export const createAcpApp = (backend: AcpBackend, options: AcpAppOptions) => {
     return undefined;
   };
 
-  app.onRequest('initialize', async (context) => {
-    // Some clients (notably T3 Code) send the ACP v2 version number during
-    // negotiation while retaining the v1 initialize request fields. Accept
-    // that hybrid handshake and answer with the stable v1 response shape; the
-    // client then detects agentInfo and uses v1 session methods.
-    if (context.params.protocolVersion !== 1 && context.params.protocolVersion !== 2) {
-      throw RequestError.unsupportedProtocolVersion(context.params.protocolVersion, [1, 2]);
+  const configOptionsFromInfo = (info: {
+    models?: { value: string; name: string; description?: string }[];
+    currentModel?: string;
+  }): SessionConfigOption[] => {
+    const model = modelConfigOption(info.models, info.currentModel);
+    return model === undefined ? [] : [model];
+  };
+
+  const applyInitialConfig = async (state: AcpSessionState, raw: unknown): Promise<void> => {
+    if (!Array.isArray(raw)) return;
+    for (const entry of raw) {
+      if (entry === null || typeof entry !== 'object') continue;
+      const configId = (entry as { configId?: unknown }).configId;
+      const value = (entry as { value?: unknown }).value;
+      if (configId !== MODEL_CONFIG_ID || typeof value !== 'string' || backend.setModel === undefined) continue;
+      if (value === '' || value === 'default' || value === 'Default') continue;
+      try {
+        await backend.setModel(state.id, value);
+        state.configOptions = state.configOptions.map((option) =>
+          option.id === MODEL_CONFIG_ID && option.type === 'select'
+            ? { ...option, currentValue: value }
+            : option,
+        );
+      } catch {
+        // ACP ignores unknown or currently unavailable config values.
+      }
     }
-    return {
-      protocolVersion: 1,
-      agentInfo: { name: options.agentInfo.name, version: options.agentInfo.version ?? 'dev' },
-      agentCapabilities: {
-        loadSession: true,
-        promptCapabilities: { image: true },
-        mcpCapabilities: { http: true },
-        sessionCapabilities: {
-          list: {},
-          title: {},
-        },
-      },
-    };
-  });
+  };
 
-  app.onRequest('session/new', async (context) => {
-    const cwd = requireAbsoluteCwd(context.params.cwd);
-    const info = await backend.createSession(cwd, hostFromSessionParams(context.params as unknown));
-    attachSession(info.sessionId, cwd, info.contextLimit);
-    return { sessionId: info.sessionId };
-  });
-
-  app.onRequest('session/load', async (context) => {
-    const cwd = requireAbsoluteCwd(context.params.cwd);
-    if (!Array.isArray(context.params.mcpServers)) {
-      throw RequestError.invalidParams(undefined, '"mcpServers" must be an array');
-    }
-    const summary = (await backend.listSessions()).find((item) => item.id === context.params.sessionId);
-    if (summary === undefined) throw RequestError.sessionNotFound(context.params.sessionId);
-    if (summary.cwd !== cwd) {
-      throw RequestError.invalidParams(undefined, '"cwd" does not match the stored session directory');
-    }
-    const info = await backend.resumeSession(
-      context.params.sessionId,
-      cwd,
-      hostFromSessionParams(context.params as unknown),
-    );
-    const state = attachSession(info.sessionId, cwd, info.contextLimit);
-    await state.projector.replay(info.events);
-    return { _meta: { sessionId: info.sessionId } };
-  });
-
-  app.onRequest('session/list', async (context) => {
-    const cwd = context.params.cwd === undefined || context.params.cwd === null ? undefined : context.params.cwd;
-    const summaries = await backend.listSessions(cwd);
-    const titles = await titleStore.getMany(summaries.map((summary) => summary.id));
-    const sessions = summaries
-      .filter((summary) => typeof summary.cwd === 'string' && isAbsolute(summary.cwd))
-      .map((summary) => ({
-        sessionId: summary.id,
-        cwd: summary.cwd as string,
-        title: titles.get(summary.id) ?? summary.preview ?? null,
-        updatedAt: new Date(summary.updatedAt).toISOString(),
-      }));
-    return { sessions };
-  });
-
-  app.onRequest('session/set_title', async (context) => {
-    const sessionId = context.params.sessionId;
-    const state = requireSession(sessionId);
-    const title = normalizeTitle(context.params.title);
-    if (!(await backend.sessionExists(sessionId))) throw RequestError.sessionNotFound(sessionId);
-    await titleStore.set(sessionId, title);
-    void client?.notify('session/update', {
-      sessionId: state.id,
-      update: sessionInfoUpdate(state.id, title),
-    });
-    return { title };
-  });
-
-  app.onRequest('session/delete', async () => {
-    throw RequestError.methodNotFound('session/delete is not supported: unAgent has no safe session-store deletion API');
+  registerSessionHandlers(app, {
+    backend,
+    titleStore,
+    sessions,
+    getClient: () => client,
+    notify,
+    attachSession,
+    requireAbsoluteCwd,
+    requireSession,
+    agentInfo: options.agentInfo,
+    configOptionsFromInfo,
+    applyInitialConfig,
   });
 
   app.onRequest('session/prompt', async (context) => {
