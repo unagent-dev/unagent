@@ -95,6 +95,13 @@ describe('ACP local server', () => {
           sessionCapabilities: { list: {}, title: {} },
         },
       });
+      const hybridInit = await harness.connection.agent.request('initialize', { protocolVersion: 2 });
+      expect(hybridInit).toMatchObject({
+        protocolVersion: 1,
+        agentInfo: { name: 'unagent-test' },
+      });
+      expect(hybridInit).not.toHaveProperty('info');
+
       const created = await harness.connection.agent.request('session/new', { cwd: testCwd, mcpServers: [] });
       expect(created.sessionId).toMatch(/^[A-Za-z0-9._:-]+$/);
       const result = await harness.connection.agent.request('session/prompt', {

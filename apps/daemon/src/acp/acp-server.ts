@@ -178,8 +178,12 @@ export const createAcpApp = (backend: AcpBackend, options: AcpAppOptions) => {
   };
 
   app.onRequest('initialize', async (context) => {
-    if (context.params.protocolVersion !== 1) {
-      throw RequestError.unsupportedProtocolVersion(context.params.protocolVersion, [1]);
+    // Some clients (notably T3 Code) send the ACP v2 version number during
+    // negotiation while retaining the v1 initialize request fields. Accept
+    // that hybrid handshake and answer with the stable v1 response shape; the
+    // client then detects agentInfo and uses v1 session methods.
+    if (context.params.protocolVersion !== 1 && context.params.protocolVersion !== 2) {
+      throw RequestError.unsupportedProtocolVersion(context.params.protocolVersion, [1, 2]);
     }
     return {
       protocolVersion: 1,

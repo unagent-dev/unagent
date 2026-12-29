@@ -173,6 +173,26 @@ adapter is stdio-only by contract. The same command can be used in Cursor,
 Cline, Goose or any other client that supports custom ACP agents, subject to
 that client's UI and v1 capability support.
 
+### T3 Code / Mewtwo (`seed/mewtwo-t3`)
+
+T3 Code is an ACP client. Add it under **Settings → Providers → Add provider →
+Show more → Local ACP command**, using `unagent` (or an absolute executable
+path) and one literal argument row `acp`. Its local provider config uses
+`source: "local"`, `commandPath`, and `commandArgs: ["acp"]`.
+
+T3's negotiation client can send `protocolVersion: 2` in an otherwise v1-shaped
+initialize request and detect the negotiated generation from the response
+shape (`info` means v2, `agentInfo` means v1). The unAgent adapter accepts that
+hybrid request and returns the stable v1 response, so T3 continues with v1
+session methods. Do not return a JSON-RPC "unsupported protocol version" error
+for this hybrid request; T3's probe reports the user-facing failure as "The ACP
+agent could not create a test session."
+
+If T3 Server does not inherit the shell `PATH`, set its provider environment
+`PATH` to include the Node and pnpm bin directories, or configure the
+executable as the absolute Node binary and pass the absolute `daemon.mjs --acp`
+entry.
+
 ## SSH and remote development
 
 The daemon and workspace must be on the machine where the ACP process runs.
