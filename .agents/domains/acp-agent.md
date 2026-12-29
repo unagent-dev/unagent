@@ -199,7 +199,13 @@ effort levels. It supports `session/options` and
 `session/set_config_option` for `model` and `effort` in local-kernel mode.
 T3 uses these options to populate its model/reasoning pickers; the model list
 is capped at 64 entries to match T3's client limit. ACP model/effort changes are
-session-scoped and do not rewrite `settings.toml` in local ACP mode. `session/close` interrupts active work,
+session-scoped and do not rewrite `settings.toml` in local ACP mode. The
+projector emits `usage_update` from each `model/usage` event and the latest
+sample on `session/load`; `used` approximates current context tokens and `size`
+is the active model/context limit. Token counts and cache/reasoning breakdowns
+remain in the session event log, but ACP v1's `usage_update` has no
+input/output breakdown or cost field, so Mewtwo's account-cost/quota stats are
+not exposed through this protocol. `session/close` interrupts active work,
 unsubscribes projectors, and frees the ACP session mapping. `session/list`
 normalizes `/tmp` vs `/private/tmp`-style cwd aliases via `realpath`.
 

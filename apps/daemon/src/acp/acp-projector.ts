@@ -30,7 +30,7 @@ export class AcpProjector {
 
   private readonly sessionId: string;
   private readonly handlers: AcpProjectorHandlers;
-  private readonly contextLimit?: number;
+  private contextLimit?: number;
 
   constructor(sessionId: string, handlers: AcpProjectorHandlers, contextLimit?: number) {
     this.sessionId = sessionId;
@@ -59,8 +59,13 @@ export class AcpProjector {
   }
 
   async replay(events: readonly SessionEvent[]): Promise<void> {
+    let latestUsage: { input: number; output: number } | undefined;
     for (const event of events) {
-      if (event.type === 'input/accepted' && event.intent !== 'notification') {
+      if (event.type === 'model/changed') {
+        this.contextLimit = event.contextWindow;
+      } else if (event.type === 'model/usage') {
+        latestUsage = event.usage;
+      } else if (event.type === 'input/accepted' && event.intent !== 'notification') {
         await this.handlers.notify({
           sessionUpdate: 'user_message_chunk',
           content: { type: 'text', text: event.text === '' ? '[image attachment]' : event.text },
@@ -79,6 +84,9 @@ export class AcpProjector {
       }
     }
     await this.drain();
+    if (latestUsage !== undefined) {
+      await this.handlers.notify(usageUpdate(latestUsage, this.contextLimit));
+    }
   }
 
   private async process(update: SessionUpdate): Promise<void> {
@@ -111,6 +119,9 @@ export class AcpProjector {
         break;
       case 'turn/completed':
         this.handlers.onTurnCompleted(event.turnId, event.outcome);
+        break;
+      case 'model/changed':
+        this.contextLimit = event.contextWindow;
         break;
       case 'model/usage':
         await this.handlers.notify(usageUpdate(event.usage, this.contextLimit));
