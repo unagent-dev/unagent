@@ -17,6 +17,7 @@ export const startStdioServer = (
   kernel: Kernel,
   control: DaemonControl = DEFAULT_CONTROL,
   imageAttachments?: SessionAttachmentRegistry,
+  onShutdown?: (reason: string) => void,
 ): StdioServer => {
   const peer = new RpcPeer((line) => {
     if (!process.stdout.destroyed) process.stdout.write(`${line}\n`);
@@ -34,11 +35,19 @@ export const startStdioServer = (
   const onData = (chunk: string): void => {
     for (const line of decoder.push(chunk)) peer.receive(line);
   };
-  const onEnd = (): void => connection.close();
+  const onEnd = (): void => {
+    connection.close();
+    onShutdown?.('stdin closed');
+  };
+  const onSignal = (signal: string): void => onShutdown?.(signal);
 
   process.stdin.setEncoding('utf8');
   process.stdin.on('data', onData);
   process.stdin.on('end', onEnd);
+  if (onShutdown !== undefined) {
+    process.on('SIGTERM', () => onSignal('SIGTERM'));
+    process.on('SIGINT', () => onSignal('SIGINT'));
+  }
 
   return {
     close() {

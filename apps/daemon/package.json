@@ -12,6 +12,7 @@
     "unagent-daemon": "./src/main.ts"
   },
   "dependencies": {
+    "@agentclientprotocol/sdk": "2.16.1",
     "@unagent/contracts": "workspace:*",
     "@unagent/kernel": "workspace:*",
     "@unagent/plugin-approval-auto": "workspace:*",
@@ -43,7 +44,8 @@
     "@unagent/plugin-workspace-local": "workspace:*",
     "@unagent/protocol": "workspace:*",
     "smol-toml": "1.9.0",
-    "undici": "^6.29.2"
+    "undici": "^6.29.2",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@unagent/testkit": "workspace:*"

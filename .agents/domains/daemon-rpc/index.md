@@ -5,6 +5,7 @@ This domain owns the headless daemon (`apps/daemon`), its JSON-RPC contract and 
 ## Capabilities
 
 - Serve kernel sessions, turns, slash commands and approvals over newline-framed JSON-RPC 2.0 on a user-only unix socket.
+- Work-in-progress ACP v1 stdio server (`unagent acp [--socket <path>]`): translate editor-facing ACP methods to the local kernel or daemon RPC while preserving session, event-log, approval and sandbox boundaries; see [ACP Agent](../acp-agent.md).
 - Build the default plugin profile from `settings.toml`, or load a trusted JSON profile file.
 - Report source/settings staleness and live attached-client counts so a launcher restarts a shared daemon safely.
 - Replay or snapshot sessions on attach, resume stored sessions after a daemon restart, and relay subagent events/approvals.
@@ -18,6 +19,7 @@ This domain owns the headless daemon (`apps/daemon`), its JSON-RPC contract and 
 | `apps/daemon/src/setup-model.ts`, `setup-profile.ts` | Fail-closed `unagent-setup-model` provider and the minimal kernel profile (`store-jsonl`, `loop-default`, `context-default`, `workspace-local`, setup model) used while setup RPC is served. |
 | `apps/daemon/src/server.ts` | `startServer` / `DaemonServer`. Creates the socket dir (`0700`), refuses when `canConnect(socketPath)` already succeeds, removes only a stale socket path, `chmod 0600` the listener, and owns one shared `AttachmentRegistry`. Each socket gets `LineDecoder` -> `RpcPeer` -> `ClientConnection`. |
 | `apps/daemon/src/connection.ts` | `ClientConnection`: the per-connection method table, `initialize` handshake, session subscriptions and subagent relays, attach replay/snapshot, `daemon.status`/`daemon.shutdown` gate, and setup-mode method guard/dispatch. Exports `SERVER_CAPABILITIES`, `RESYNC_THRESHOLD` (`1_000`), `DaemonControl`, `DEFAULT_CONTROL`. |
+| **ACP stdio adapter (implemented in tree, unreleased)** | `apps/daemon/src/acp/` contains `acp-server.ts`, `acp-entry.ts`, `acp-backend.ts`, `acp-local-backend.ts`, `acp-bridge.ts`, `acp-mapper.ts`, `acp-projector.ts` and `acp-titles.ts`. `packages/cli/bin/unagent.ts` routes `acp` to `unagent-daemon --acp`; default mode is `LocalAcpBackend`, while explicit `--socket` uses `BridgeAcpBackend`. See [ACP Agent](../acp-agent.md) for the method/file map. |
 | `apps/daemon/src/profile.ts` | `defaultProfile(dataDir, settings)`, `BUILTIN_PLUGINS`, `loadProfileFile`, `modelEntries`. |
 | `apps/daemon/src/settings.ts` | `Settings`, `loadSettings`, `parseSettings`, `applyEnvOverrides`. Writes the settings template on first run (`0600`), migrates a legacy `settings.json`, and emits mode/`allow-all` warnings. A created template, invalid model/settings config, or a model plugin that fails to resolve its key/env is surfaced to `main.ts` as setup mode; the TUI wizard can repair the model section and the daemon restarts. |
 | `apps/daemon/src/model-settings.ts` | `selectedModel(settings)`, `readModels`, `ModelEntry`, `DEFAULT_CONTEXT_WINDOW` (`1_000_000`), `PLACEHOLDER_KEY`. |
@@ -89,6 +91,23 @@ Native mappings are an optimization and never replace the AJV gate: `ModelReques
 
 Method inventory is the `Methods` interface itself; current groups are setup status/test/save, session lifecycle/list, turn submit/interrupt, `attachment.put`, command list/run, daemon status/shutdown, `agent.history`, and `approval.respond`.
 
+## ACP v1 stdio adapter
+
+ACP is a separate editor-facing protocol, not another group in `Methods`. The current command has two modes: `unagent acp` hosts `LocalAcpBackend` in-process, while `unagent acp --socket <path>` connects `BridgeAcpBackend` to the internal daemon socket. The adapter advertises `loadSession`, image prompts, HTTP MCP, list and title; stdio MCP is the implicit baseline. It does not advertise terminal, filesystem, plan, subagent or `additionalDirectories` capabilities:
+
+| ACP method / notification | Daemon surface |
+| --- | --- |
+| `initialize` | Internal daemon `initialize`; ACP version/capabilities are negotiated separately. |
+| `session/new` | Local kernel create or `session.create` with absolute `cwd`, `mcpServers`, and the unAgent `_meta.approval` extension; `systemPrompt`/`additionalDirectories` are not mapped yet. |
+| `session/prompt` | `turn.submit`, then subscription to `turn/completed`; ACP updates project `session.delta`, `session.reasoning` and session events. |
+| `session/request_permission` | `approval/requested` mapped to an ACP permission request; response maps to `approval.respond` (`allow_once`/`allow_always`/`reject_once`/`reject_always` → `allow/deny` × `once/session`). |
+| `session/cancel`, optional `$/cancel_request` | `turn.interrupt`. |
+| `session/list` | `session.list`; epoch-millisecond `updatedAt` becomes ISO 8601 and `cwd` is required by ACP. |
+| `session/load` | Local kernel resume or bridge `session.resume` with `afterSeq: 0`; returned events are replayed best-effort, while a snapshot omits history and is not fabricated. |
+| `session/set_title` | Current draft persists ACP titles in `$UNAGENT_HOME/acp-titles` (0700/0600 sidecar JSON), requires the session to be active on the ACP connection, and falls back to preview in `session/list`; promoting titles into daemon/event state would require protocol/contract changes. |
+
+The launcher route belongs in `packages/cli/bin/unagent.ts`; the adapter module location follows the eventual bundle boundary (CLI client module or daemon composition root). If title persistence adds an internal RPC, update `packages/protocol/src/methods.ts` and `apps/daemon/src/connection.ts` in the same change. The complete user-facing client setup, SSH pattern and security scope live in [ACP Agent](../acp-agent.md).
+
 ## `defaultProfile` plugin registration
 
 `defaultProfile(dataDir, settings)` in `apps/daemon/src/profile.ts` returns an **ordered** `PluginEntry[]`: JSONL store at `join(dataDir, 'sessions')`, local plugin store at `join(dataDir, 'plugins')`, node plugin runner, optional model-source discovery, `mainModel(settings)`, `approvalClient` with `settings.approval`, validator, fs/shell/web/plan tools, `commandsCore`, `mcpClient`, `packagesLocal`, `loopDefault`, `compaction`, `workspaceLocal`, `promptDefault`, `multiagentDefault`. When HTTP discovery and Codex subscription discovery are both available, `model-discovery.ts` wraps them in `model-source-multi`: each source loads in its own child scope and its catalog is concatenated, with a failed source returning no entries rather than hiding the others. This preserves the kernel's one-`modelSource`-per-scope rule; the same helper is used by the short-lived refresh fork in `session-models.ts`.
@@ -142,6 +161,7 @@ Client orchestration boundary: `main.rs::establish_runtime` routes by `host::Ser
 | --- | --- |
 | Change first-run setup draft, save semantics, or setup RPC | `packages/protocol/src/methods.ts` setup types, `apps/daemon/src/setup.ts`, `setup-model.ts`, `setup-profile.ts`, `connection.ts` gate, `main.ts` mode fallback, `apps/tui-rs/src/setup.rs`; run `apps/daemon/test/setup.test.ts`. |
 | Add or change an RPC method or notification | `packages/protocol/src/methods.ts`, then `apps/daemon/src/connection.ts` handler -> `Kernel.bus` / session events, then `apps/tui-rs/src/rpc.rs` + `model.rs`; add a `Capability` if old clients must gate on it. |
+| Add or change the ACP stdio adapter, capability mapping, `unagent acp --socket`, or title persistence | [ACP Agent](../acp-agent.md), `apps/daemon/src/acp/*`, `packages/cli/bin/unagent.ts`, the future stdio entry, `packages/protocol/src/methods.ts`, `apps/daemon/src/connection.ts`; add stdio integration coverage under `apps/daemon/test/` or `test/e2e/`. |
 | Change framing, errors, or protocol version | `packages/protocol/src/peer.ts`, `errors.ts`, `methods.ts` version constants; both daemon and TUI peers share this package. |
 | Change startup flags, `ServerInfo`, or control hooks | `apps/daemon/src/main.ts`, `server.ts`, `connection.ts` (`initialize`/`DaemonControl`), `methods.ts` `ServerInfo`; client consume side in `apps/tui-rs/src/rpc.rs`. |
 | Add a built-in/default plugin or reorder the profile | `apps/daemon/src/profile.ts` (`BUILTIN_PLUGINS` + `defaultProfile`) and `apps/daemon/package.json`. |
@@ -156,6 +176,7 @@ Client orchestration boundary: `main.rs::establish_runtime` routes by `host::Ser
 Update this document when:
 
 - a method, notification, capability, error kind, or the protocol version changes in `packages/protocol/src/methods.ts`;
+- the ACP method/capability mapping, stdio transport, `unagent acp --socket` flag, client setup, or session-title persistence changes; update [ACP Agent](../acp-agent.md) and its method/file index;
 - a new daemon entry module or CLI flag is added, or `ServerInfo`/`DaemonControl` changes;
 - a plugin is added to or reordered in `defaultProfile` / `BUILTIN_PLUGINS`;
 - a settings key is added, renamed, or reclassified between restart-required and session-reloadable in `settings-policy.ts`;

@@ -1,0 +1,43 @@
+import type {
+  ApprovalScope,
+  SessionEvent,
+  SessionHostApproval,
+  SessionId,
+  SessionMcpServer,
+  SessionSummary,
+} from '@unagent/contracts';
+import type { SessionUpdate } from '@unagent/kernel';
+import type { AcpImageInput } from './acp-mapper.ts';
+
+export interface AcpResumedSession {
+  sessionId: SessionId;
+  cwd: string;
+  events: SessionEvent[];
+  contextLimit?: number;
+}
+
+export interface AcpHostOptions {
+  mcpServers?: SessionMcpServer[];
+  approval?: SessionHostApproval;
+}
+
+export interface AcpBackend {
+  createSession(cwd: string, host?: AcpHostOptions): Promise<AcpResumedSession>;
+  resumeSession(sessionId: string, cwd: string, host?: AcpHostOptions): Promise<AcpResumedSession>;
+  listSessions(cwd?: string): Promise<SessionSummary[]>;
+  sessionExists(sessionId: string): Promise<boolean>;
+  submit(sessionId: string, text: string, images: AcpImageInput[]): Promise<string>;
+  interrupt(sessionId: string): Promise<boolean>;
+  approve(
+    sessionId: string,
+    requestId: string,
+    decision: 'allow' | 'deny',
+    scope: ApprovalScope,
+  ): Promise<void>;
+  subscribe(sessionId: string, listener: (update: SessionUpdate) => void): () => void;
+  subscribeAgentEvents(
+    rootSessionId: string,
+    listener: (event: { childId: string; event: SessionEvent }) => void,
+  ): () => void;
+  close(): Promise<void>;
+}
