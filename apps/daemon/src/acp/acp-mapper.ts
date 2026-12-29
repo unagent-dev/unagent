@@ -49,6 +49,7 @@ const stringArray = (value: unknown, field: string): string[] => {
 };
 
 const envRecord = (value: unknown, field: string): Record<string, string> => {
+  if (value === undefined) return {};
   if (!Array.isArray(value)) invalidParams('"' + field + '" must be an array of {name,value}');
   const result: Record<string, string> = {};
   for (const entry of value) {
@@ -68,8 +69,10 @@ export const mcpServersFromAcp = (value: unknown): SessionMcpServer[] => {
   return value.map((entry, index): SessionMcpServer => {
     if (!isRecord(entry)) invalidParams('mcpServers[' + index + '] must be an object');
     const name = requireString(entry.name, 'mcpServers[' + index + '].name');
-    const type = entry.type;
-    if (type === 'stdio') {
+    const type = entry.type === undefined
+      ? (typeof entry.command === 'string' ? 'stdio' : typeof entry.url === 'string' ? 'http' : undefined)
+      : entry.type;
+    if (type === 'stdio' || (type === undefined && typeof entry.command === 'string')) {
       return {
         name,
         config: {

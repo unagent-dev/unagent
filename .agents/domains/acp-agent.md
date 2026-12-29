@@ -188,6 +188,10 @@ session methods. Do not return a JSON-RPC "unsupported protocol version" error
 for this hybrid request; T3's probe reports the user-facing failure as "The ACP
 agent could not create a test session."
 
+T3's ACP v1 MCP server entries may omit the `type` discriminator for stdio
+servers (`{name, command, args, env}`); infer `stdio` from `command` and `http`
+from `url`, and treat omitted `env`/`headers` arrays as empty records.
+
 If T3 Server does not inherit the shell `PATH`, set its provider environment
 `PATH` to include the Node and pnpm bin directories, or configure the
 executable as the absolute Node binary and pass the absolute `daemon.mjs --acp`
