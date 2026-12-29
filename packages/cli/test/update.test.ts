@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -26,6 +26,18 @@ describe('install channel detection', () => {
   it('detects bun install', () => {
     const info = detectInstallChannel({ argv0: '/Users/x/.bun/bin/unagent', packageRoot: '/Users/x/.bun/install/global/node_modules/@unagent/cli' });
     expect(info.channel).toBe('bun');
+  });
+  it('keeps an npm install on npm when its bin link points at the bundled CLI', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'unagent-channel-'));
+    dirs.push(root);
+    const packageRoot = join(root, 'lib', 'node_modules', '@unagent', 'cli');
+    await mkdir(join(packageRoot, 'dist'), { recursive: true });
+    // The bundle names every manager in its own source; that is not a shim.
+    await writeFile(join(packageRoot, 'dist', 'unagent.mjs'), "const managers = ['pnpm', 'yarn', 'bun'];\n");
+    await mkdir(join(root, 'bin'), { recursive: true });
+    const bin = join(root, 'bin', 'unagent');
+    await symlink(join(packageRoot, 'dist', 'unagent.mjs'), bin);
+    expect(detectInstallChannel({ argv0: bin, packageRoot }).channel).toBe('npm');
   });
 });
 
@@ -62,5 +74,60 @@ describe('update installation', () => {
     dirs.push(home);
     writeUpdateState(home, { phase: 'installed', to: '0.3.6' });
     expect(JSON.parse(readFileSync(join(home, 'update-state.json'), 'utf8'))).toMatchObject({ phase: 'installed' });
+  });
+});
+
+describe('latest version resolution', () => {
+  it('asks the npm registry for package-manager installs and never touches GitHub', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'unagent-latest-registry-'));
+    dirs.push(home);
+    const registry = vi.fn(async () => '0.3.12');
+    const github = vi.fn(async (): Promise<string> => { throw new Error('GitHub latest release failed: HTTP 403'); });
+    const installed: string[] = [];
+    const result = await runUpdate({
+      home,
+      source: 'package-manager',
+      verifyPackageEntry: false,
+      registryLatestVersion: registry,
+      githubLatestVersion: github,
+      packageManagerInstall: async (version) => { installed.push(version); },
+    });
+    expect(result.version).toBe('0.3.12');
+    expect(installed).toEqual(['0.3.12']);
+    expect(registry).toHaveBeenCalledTimes(1);
+    expect(github).not.toHaveBeenCalled();
+  });
+
+  it('fails a github install when GitHub cannot resolve the latest version instead of switching channels', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'unagent-latest-github-error-'));
+    dirs.push(home);
+    const registry = vi.fn(async () => '0.3.12');
+    const github = vi.fn(async (): Promise<string> => { throw new Error('GitHub latest release failed: HTTP 403'); });
+    await expect(runUpdate({
+      home,
+      source: 'github',
+      registryLatestVersion: registry,
+      githubLatestVersion: github,
+      githubInstall: async (version, h) => ({ entry: join(h, 'current/dist/daemon.mjs') }),
+    })).rejects.toThrow('GitHub latest release failed: HTTP 403');
+    expect(github).toHaveBeenCalledTimes(1);
+    expect(registry).not.toHaveBeenCalled();
+  });
+
+  it('fails a package-manager install when its registry cannot resolve the latest version', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'unagent-latest-registry-error-'));
+    dirs.push(home);
+    const registry = vi.fn(async (): Promise<string> => { throw new Error('npm view @unagent/cli version exited 1: registry unreachable'); });
+    const github = vi.fn(async () => '0.3.12');
+    await expect(runUpdate({
+      home,
+      source: 'package-manager',
+      verifyPackageEntry: false,
+      registryLatestVersion: registry,
+      githubLatestVersion: github,
+      packageManagerInstall: async () => {},
+    })).rejects.toThrow('registry unreachable');
+    expect(registry).toHaveBeenCalledTimes(1);
+    expect(github).not.toHaveBeenCalled();
   });
 });

@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { delimiter, dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export type InstallChannel = 'pnpm' | 'npm' | 'yarn' | 'bun' | 'source';
@@ -12,6 +12,11 @@ const hasExecutable = (name: string, pathEnv: string, platform: NodeJS.Platform)
 };
 const readShim = (binPath: string): string => { try { return readFileSync(binPath, 'utf8'); } catch { return ''; } };
 const realPath = (value: string): string => { try { return realpathSync(value); } catch { return resolve(value); } };
+/** Whether `file` lives inside `dir`; a bin link resolving into the package is not a wrapper script. */
+const isInside = (dir: string, file: string): boolean => {
+  const path = relative(dir, file);
+  return path !== '' && !path.startsWith('..') && !isAbsolute(path);
+};
 const command = (manager: InstallChannel, version: string): string[] => {
   const spec = `@unagent/cli@${version}`;
   if (manager === 'pnpm') return ['pnpm', 'add', '-g', spec];
@@ -35,7 +40,10 @@ export const detectInstallChannel = (options: { argv0?: string; packageRoot?: st
   const pathEnv = options.pathEnv ?? process.env.PATH ?? '';
   const argv0 = realPath(options.argv0 ?? process.argv[1] ?? process.execPath);
   const packageRoot = realPath(options.packageRoot ?? resolve(dirname(fileURLToPath(import.meta.url)), '..'));
-  const shim = readShim(argv0);
+  // An npm/bun bin link resolves to the package's own entry, so its "content"
+  // is the bundle: reading it would match the manager names the bundle mentions
+  // and misread an npm install as pnpm. Only a real wrapper script is a shim.
+  const shim = isInside(packageRoot, argv0) ? '' : readShim(argv0);
   const [detected, reason] = classifyInstallChannel(argv0, packageRoot, shim);
   if (detected) return { channel: detected, command: command(detected, 'VERSION'), reason };
   if (existsSync(join(packageRoot, 'pnpm-lock.yaml')) && !existsSync(join(packageRoot, 'package-lock.json'))) {

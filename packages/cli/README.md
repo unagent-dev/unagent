@@ -109,6 +109,13 @@ recognized under `~/.unAgent/standalone/current`. GitHub updates require npm on
 PATH to install runtime dependencies into a private prefix; they do not use
 the global npm prefix or run npm lifecycle hooks.
 
+Without `--version`, "latest" is resolved on the channel that installs it: a
+package-manager install reads its npm registry (`npm view @unagent/cli
+version`, so mirrors and `.npmrc` apply), a standalone install reads GitHub
+Releases. There is no cross-channel fallback, so a GitHub outage (rate limit,
+missing proxy) never blocks an npm/pnpm/yarn/bun update, and a standalone
+update fails instead of installing a version resolved somewhere else.
+
 ### cwd precedence
 
 For a new session the working directory is resolved as:

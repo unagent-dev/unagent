@@ -6,7 +6,10 @@ import { createConnection } from 'node:net';
 import { LineDecoder, PROTOCOL_VERSION, RpcPeer, socketEndpoint, unagentHome } from '@unagent/protocol';
 import { commandForVersion, detectInstallChannel } from './install-channel.ts';
 import { rememberInstallMethod, resolveInstallMethod } from './install-method.ts';
+import { latestRegistryVersion } from './npm-registry.ts';
 import { installFromGitHub, latestGitHubVersion } from './standalone-install.ts';
+
+export type UpdateSource = 'github' | 'package-manager';
 
 export interface UpdateOptions {
   forceRestart?: boolean;
@@ -18,6 +21,8 @@ export interface UpdateOptions {
   packageManagerInstall?: (version: string) => Promise<string | void>;
   githubInstall?: (version: string, home: string) => Promise<{ entry: string }>;
   resolveLatestVersion?: () => Promise<string>;
+  registryLatestVersion?: () => Promise<string>;
+  githubLatestVersion?: () => Promise<string>;
   source?: 'auto' | 'github' | 'package-manager';
   home?: string;
   verifyPackageEntry?: boolean;
@@ -138,7 +143,7 @@ export const installWithDetectedChannel = async (version: string): Promise<void>
   });
 };
 
-const resolveSource = (options: UpdateOptions, home: string): 'github' | 'package-manager' => {
+const resolveSource = (options: UpdateOptions, home: string): UpdateSource => {
   const requestedSource = options.source ?? 'auto';
   if (requestedSource === 'github') return 'github';
   if (requestedSource === 'package-manager') return 'package-manager';
@@ -149,8 +154,21 @@ const resolveSource = (options: UpdateOptions, home: string): 'github' | 'packag
   return channel === 'pnpm' || channel === 'npm' || channel === 'yarn' || channel === 'bun' ? 'package-manager' : 'github';
 };
 
-const resolveUpdateEntry = async (options: UpdateOptions, home: string, resolvedVersion: string): Promise<{ entry: string; source: 'github' | 'package-manager' }> => {
-  const source = resolveSource(options, home);
+/**
+ * Resolves "latest" on the channel that will install it: a package-manager
+ * install asks its registry, a standalone install asks GitHub Releases.
+ *
+ * There is no cross-channel fallback on purpose: the version has to exist on
+ * the channel that performs the install, so a GitHub outage fails a standalone
+ * update instead of silently resolving a version from somewhere else.
+ */
+const latestVersion = async (source: UpdateSource, options: UpdateOptions): Promise<string> => {
+  if (options.resolveLatestVersion) return options.resolveLatestVersion();
+  if (source === 'github') return (options.githubLatestVersion ?? latestGitHubVersion)();
+  return (options.registryLatestVersion ?? latestRegistryVersion)();
+};
+
+const resolveUpdateEntry = async (source: UpdateSource, options: UpdateOptions, home: string, resolvedVersion: string): Promise<{ entry: string; source: UpdateSource }> => {
   if (source === 'github') {
     const installed = options.githubInstall
       ? await options.githubInstall(resolvedVersion, home)
@@ -162,14 +180,15 @@ const resolveUpdateEntry = async (options: UpdateOptions, home: string, resolved
   return { entry: options.entry ?? await installVersion(resolvedVersion, home, updateOptions), source };
 };
 
-export const runUpdate = async (options: UpdateOptions = {}): Promise<{ restarted: boolean; entry?: string; source: 'github' | 'package-manager'; version: string }> => {
+export const runUpdate = async (options: UpdateOptions = {}): Promise<{ restarted: boolean; entry?: string; source: UpdateSource; version: string }> => {
   const home = options.home ?? unagentHome();
   const socketPath = options.socket ?? socketEndpoint(home);
+  const source = resolveSource(options, home);
   const targetVersion = options.version ?? 'latest';
   const resolvedVersion = targetVersion === 'latest'
-    ? (options.resolveLatestVersion ? await options.resolveLatestVersion() : await latestGitHubVersion())
+    ? await latestVersion(source, options)
     : targetVersion;
-  const { entry, source } = await resolveUpdateEntry(options, home, resolvedVersion);
+  const { entry } = await resolveUpdateEntry(source, options, home, resolvedVersion);
 
   if (!options.forceRestart && !options.wait) {
     return { restarted: false, entry, source, version: resolvedVersion };
