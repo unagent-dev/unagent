@@ -172,7 +172,11 @@ pub fn wait_until_down(socket_path: &str, timeout: Duration) {
 }
 
 /// Ensure a daemon is listening on socket_path, starting one if needed.
-pub fn ensure_daemon(socket_path: &str) -> Result<(), String> {
+///
+/// `progress` writes start/ready lines to stderr. A TUI that already owns the
+/// screen (reconnect, restart) passes false: those lines would land inside the
+/// composer and stay there until the next full repaint.
+pub fn ensure_daemon(socket_path: &str, progress: bool) -> Result<(), String> {
     if can_connect(socket_path) {
         return Ok(());
     }
@@ -215,13 +219,17 @@ pub fn ensure_daemon(socket_path: &str) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(60);
     let started = Instant::now();
     let mut last_reported = 0u64;
-    eprintln!("unagent: starting local runtime…");
+    if progress {
+        eprintln!("unagent: starting local runtime…");
+    }
     loop {
         if can_connect(socket_path) {
-            eprintln!(
-                "unagent: local runtime ready in {:.1}s",
-                started.elapsed().as_secs_f32()
-            );
+            if progress {
+                eprintln!(
+                    "unagent: local runtime ready in {:.1}s",
+                    started.elapsed().as_secs_f32()
+                );
+            }
             // Dropping the Child handle does not stop the detached process.
             return Ok(());
         }
@@ -232,7 +240,7 @@ pub fn ensure_daemon(socket_path: &str) -> Result<(), String> {
             ));
         }
         let elapsed = started.elapsed().as_secs();
-        if elapsed >= 10 && elapsed.is_multiple_of(5) && elapsed != last_reported {
+        if progress && elapsed >= 10 && elapsed.is_multiple_of(5) && elapsed != last_reported {
             last_reported = elapsed;
             eprintln!("unagent: still starting local runtime… {elapsed}s (first launch or plugin loading can take a while)");
         }

@@ -28,9 +28,11 @@ const daemonUsage = `usage:
   unagent daemon restart [--force] [--socket <path>] [--data-dir <path>]
 
 start launches the shared daemon if it is not already listening (idempotent).
-stop asks the daemon to shut down gracefully. Attached clients prevent stop
-unless --force is set; active turns always prevent shutdown. restart stops a
-running daemon when needed and starts the current CLI's daemon entry again.
+stop asks the daemon to shut down gracefully. Attached clients and active turns
+prevent stop unless --force is set; a forced stop interrupts running turns,
+which resume as interrupted, and attached TUIs reconnect to their session.
+restart stops a running daemon when needed and starts the current CLI's daemon
+entry again.
 `;
 
 const DAEMON_ACTIONS = new Set(['start', 'stop', 'restart']);

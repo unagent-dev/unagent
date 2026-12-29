@@ -81,6 +81,23 @@ describe('daemon protocol', () => {
     b.close();
   });
 
+  it('accepts a forced shutdown while a turn is running and still declines a plain one', async () => {
+    const model = new FakeModel([hang([{ type: 'text.delta', text: 'thinking' }])]);
+    daemon = await startTestDaemon({ model });
+    const raw = await daemon.connect();
+    await raw.initialize();
+    const { sessionId } = await raw.client.call('session.create', { cwd: testCwd });
+    const hanging = model.hanging();
+    await raw.client.call('turn.submit', { sessionId, text: 'go' });
+    await hanging;
+
+    // A plain request still refuses to interrupt the running turn.
+    await expect(raw.client.call('daemon.shutdown', { reason: 'test' })).resolves.toMatchObject({ accepted: false, activeTurns: 1 });
+    // An operator's --force restart interrupts it; the session resumes as
+    // interrupted on the next start, so the attached TUI reconnects to it.
+    await expect(raw.client.call('daemon.shutdown', { reason: 'test', force: true })).resolves.toMatchObject({ accepted: true, activeTurns: 1 });
+  });
+
   it('streams a turn to the client and interrupts it over the protocol (script 2)', async () => {
     const model = new FakeModel([hang([{ type: 'text.delta', text: 'thinking' }])]);
     daemon = await startTestDaemon({ model });
